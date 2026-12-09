@@ -6694,44 +6694,63 @@ elif transformation_choice == "30020076 酒國英豪":
                     else ""
                 )
 
+               # ----------------------------------------------------
+                # ----------------------------------------------------
                 # ----------------------------------------------------
                 # Product header
-                # Example:
-                # 貨品編號:B07002-004 格蘭利威13年雪莉桶-0.7L
+                # Supports:
+                # 1. 貨品編號:B07002-004 貨品名稱:格蘭利威13年
+                # 2. 貨品編號:B07002-004貨品名稱:格蘭利威13年
+                # 3. 貨品編號:B07002-004 格蘭利威13年
                 # ----------------------------------------------------
-
+                
                 if c0.startswith("貨品編號:") or c0.startswith("貨品編號："):
-
-                    m = re.match(
-                        r"貨品編號[:：]\s*([A-Za-z0-9\-_]+)\s+(.+)",
+                
+                    product_code_match = re.search(
+                        r"貨品編號\s*[:：]\s*([A-Za-z0-9\-_]+?)(?=\s*貨品名稱\s*[:：]|$)",
                         c0
                     )
-
-                    if m:
-
+                
+                    product_name_match = re.search(
+                        r"貨品名稱\s*[:：]\s*(.+)$",
+                        c0
+                    )
+                
+                    # ------------------------------------------------
+                    # Format A:
+                    # 貨品編號:XXX貨品名稱:YYY
+                    # ------------------------------------------------
+                    if product_code_match and product_name_match:
+                
                         current_prod_code = (
-                            m.group(1)
+                            product_code_match
+                            .group(1)
                             .strip()
                             .upper()
                         )
-
+                
                         current_prod_name = (
-                            m.group(2)
+                            product_name_match
+                            .group(1)
                             .strip()
                         )
-
+                
+                    # ------------------------------------------------
+                    # Format B fallback:
+                    # 貨品編號:XXX YYY
+                    # ------------------------------------------------
                     else:
-
+                
                         temp = re.sub(
-                            r"^貨品編號[:：]",
+                            r"^貨品編號\s*[:：]\s*",
                             "",
                             c0
                         ).strip()
-
+                
                         parts = temp.split(
                             maxsplit=1
                         )
-
+                
                         current_prod_code = (
                             parts[0]
                             .strip()
@@ -6739,13 +6758,13 @@ elif transformation_choice == "30020076 酒國英豪":
                             if parts
                             else ""
                         )
-
+                
                         current_prod_name = (
                             parts[1].strip()
                             if len(parts) > 1
                             else ""
                         )
-
+                
                     continue
 
 
