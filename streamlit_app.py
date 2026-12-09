@@ -47,6 +47,172 @@ def safe_groupby_sum(df: pd.DataFrame, group_keys, value_column: str) -> pd.Data
     )
 
 
+# ============================================================
+# Global Transaction Row Protection
+# Currently used by:
+# - 30020177 富為MM(甲揚)
+# - 30030061 合歡 OFF
+# ============================================================
+
+TRANSACTION_SUMMARY_KEYWORDS = [
+    "小計",
+    "合計",
+    "總計",
+    "台幣合計",
+    "本頁合計",
+    "累計",
+    "數量合計",
+    "金額合計",
+    "總金額",
+    "總數",
+    "TOTAL",
+    "SUBTOTAL",
+    "GRAND TOTAL",
+]
+
+
+def is_summary_text(value) -> bool:
+    if pd.isna(value):
+        return False
+
+    text = (
+        str(value)
+        .strip()
+        .upper()
+        .replace("\u3000", "")
+        .replace("\xa0", "")
+        .replace(" ", "")
+        .replace("：", ":")
+    )
+
+    if not text:
+        return False
+
+    return any(
+        keyword.replace(" ", "").upper() in text
+        for keyword in TRANSACTION_SUMMARY_KEYWORDS
+    )
+
+
+def protect_transaction_rows(
+    df,
+    quantity_col,
+    text_cols=None,
+    customer_code_col=None,
+    customer_name_col=None,
+    product_code_col=None,
+    require_customer=False,
+    require_product=False,
+):
+    """
+    Remove subtotal / total / invalid transaction rows.
+    """
+
+    if df is None or df.empty:
+        return df
+
+    out = df.copy()
+
+    # --------------------------------------------------------
+    # 1) Remove subtotal / total rows
+    # --------------------------------------------------------
+    text_cols = text_cols or []
+
+    summary_mask = pd.Series(
+        False,
+        index=out.index
+    )
+
+    for col in text_cols:
+        if col in out.columns:
+            summary_mask = (
+                summary_mask
+                | out[col].apply(is_summary_text)
+            )
+
+    out = out[
+        ~summary_mask
+    ].copy()
+
+    # --------------------------------------------------------
+    # 2) Quantity must be numeric
+    # --------------------------------------------------------
+    if quantity_col in out.columns:
+
+        out[quantity_col] = pd.to_numeric(
+            out[quantity_col],
+            errors="coerce"
+        )
+
+        out = out[
+            out[quantity_col].notna()
+        ].copy()
+
+        out = out[
+            out[quantity_col] != 0
+        ].copy()
+
+    # --------------------------------------------------------
+    # 3) Customer validation
+    # At least customer code OR customer name must exist
+    # --------------------------------------------------------
+    if require_customer:
+
+        customer_valid = pd.Series(
+            False,
+            index=out.index
+        )
+
+        if (
+            customer_code_col
+            and customer_code_col in out.columns
+        ):
+            customer_valid = (
+                customer_valid
+                | out[customer_code_col]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .ne("")
+            )
+
+        if (
+            customer_name_col
+            and customer_name_col in out.columns
+        ):
+            customer_valid = (
+                customer_valid
+                | out[customer_name_col]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .ne("")
+            )
+
+        out = out[
+            customer_valid
+        ].copy()
+
+    # --------------------------------------------------------
+    # 4) Product must exist
+    # --------------------------------------------------------
+    if (
+        require_product
+        and product_code_col
+        and product_code_col in out.columns
+    ):
+
+        out = out[
+            out[product_code_col]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .ne("")
+        ].copy()
+
+    return out.reset_index(drop=True)
+
+
 def safe_drop_duplicates(df: pd.DataFrame, subset) -> pd.DataFrame:
     """De-duplicate rows while retaining distinct records with failed mappings."""
     protected = protect_unmapped_values(df)
@@ -3147,185 +3313,877 @@ elif transformation_choice == "30030061 合歡 OFF":
     import pandas as pd
     import streamlit as st
 
-    raw_data_file = st.file_uploader("Upload Raw Sales Data (.xlsx)", type=["xlsx"], key="hehuan_off_raw")
-    mapping_file  = st.file_uploader("Upload Mapping File (.xlsx)", type=["xlsx"], key="hehuan_off_mapping")
+    # ============================================================
+    # Uploaders
+    # ============================================================
+
+    raw_data_file = st.file_uploader(
+        "Upload Raw Sales Data (.xlsx)",
+        type=["xlsx"],
+        key="hehuan_off_raw"
+    )
+
+    mapping_file = st.file_uploader(
+        "Upload Mapping File (.xlsx)",
+        type=["xlsx"],
+        key="hehuan_off_mapping"
+    )
+
 
     if raw_data_file is not None and mapping_file is not None:
-        # ---------------------------
+
+        # ========================================================
         # Helpers
-        # ---------------------------
-        def minguo_to_yyyymmdd(s):
-            if pd.isna(s): 
+        # ========================================================
+
+        def minguo_to_yyyymmdd(value):
+
+            if pd.isna(value):
                 return None
-            s = str(s).strip()
-            try:
-                y, m, d = s.split("/")
-                y, m, d = int(y), int(m), int(d)
-                if y < 1911: y += 1911
-                return f"{y:04d}{m:02d}{d:02d}"
-            except Exception:
-                # graceful fallback (already Gregorian / Excel date)
+
+            s = str(value).strip()
+
+            match = re.fullmatch(
+                r"(\d{2,4})/(\d{1,2})/(\d{1,2})",
+                s
+            )
+
+            if match:
+
+                year = int(
+                    match.group(1)
+                )
+
+                month = int(
+                    match.group(2)
+                )
+
+                day = int(
+                    match.group(3)
+                )
+
+                if year < 1911:
+                    year += 1911
+
                 try:
-                    return pd.to_datetime(s).strftime("%Y%m%d")
+
+                    return pd.Timestamp(
+                        year=year,
+                        month=month,
+                        day=day
+                    ).strftime(
+                        "%Y%m%d"
+                    )
+
                 except Exception:
                     return None
 
-        def clean_name(s):
-            if pd.isna(s): return ""
-            s = str(s).strip()
-            s = re.sub(r'^[\[\【]\s*', '', s)  # leading bracket
-            s = re.sub(r'\s*[\]\】]$', '', s)  # trailing bracket
-            return s
 
-        def norm_cust(s: str) -> str:
-            s = str(s).strip().upper().replace(" ", "")
-            return re.sub(r"\.0$", "", s)
+            try:
 
-        def norm_sku(s: str) -> str:
-            return str(s).strip().upper()
+                dt = pd.to_datetime(
+                    s,
+                    errors="coerce"
+                )
 
-        # ---------------------------
+                if pd.notna(dt):
+
+                    return dt.strftime(
+                        "%Y%m%d"
+                    )
+
+            except Exception:
+                pass
+
+            return None
+
+
+        def clean_name(value):
+
+            if pd.isna(value):
+                return ""
+
+            s = str(value).strip()
+
+            s = re.sub(
+                r"^[\[\【]\s*",
+                "",
+                s
+            )
+
+            s = re.sub(
+                r"\s*[\]\】]$",
+                "",
+                s
+            )
+
+            return s.strip()
+
+
+        def norm_cust(value):
+
+            s = (
+                str(value)
+                .strip()
+                .upper()
+                .replace(" ", "")
+            )
+
+            return re.sub(
+                r"\.0$",
+                "",
+                s
+            )
+
+
+        def norm_sku(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+            )
+
+
+        # ========================================================
+        # Summary / subtotal detector
+        # ========================================================
+
+        TOTAL_KEYWORDS = [
+            "小計",
+            "合計",
+            "總計",
+            "台幣合計",
+            "本頁合計",
+            "累計",
+            "數量合計",
+            "金額合計",
+            "總金額",
+            "TOTAL",
+            "SUBTOTAL",
+            "GRAND TOTAL"
+        ]
+
+
+        def is_total_row(*values):
+
+            row_text = " ".join(
+                str(v).strip().upper()
+                for v in values
+                if pd.notna(v)
+            )
+
+            row_text = (
+                row_text
+                .replace("\u3000", "")
+                .replace("\xa0", "")
+                .replace(" ", "")
+            )
+
+            return any(
+                keyword
+                .upper()
+                .replace(" ", "")
+                in row_text
+                for keyword in TOTAL_KEYWORDS
+            )
+
+
+        # ========================================================
         # 1) Load first sheet
-        # ---------------------------
-        xls = pd.ExcelFile(raw_data_file)
-        sheet = xls.sheet_names[0]
-        df = pd.read_excel(raw_data_file, sheet_name=sheet, header=None)
+        # ========================================================
 
-        # ---------------------------
-        # 2) Parse: walk "產品編號" blocks, sum qty per document/customer/product
-        # ---------------------------
+        xls = pd.ExcelFile(
+            raw_data_file
+        )
+
+        sheet = (
+            xls.sheet_names[0]
+        )
+
+
+        df = pd.read_excel(
+            raw_data_file,
+            sheet_name=sheet,
+            header=None
+        )
+
+
+        # ========================================================
+        # 2) Parse product blocks
+        # ========================================================
+
         records = []
+
         current_prod_code = None
         current_prod_name = None
         current_date = None
-        current_doc  = None
+        current_doc = None
 
-        for i in range(len(df)):
-            c0 = df.iat[i, 0]
-            c1 = df.iat[i, 1] if df.shape[1] > 1 else None  # 單據號碼
-            c2 = df.iat[i, 2] if df.shape[1] > 2 else None  # 客戶編號
-            c3 = df.iat[i, 3] if df.shape[1] > 3 else None  # 客戶簡稱
-            c5 = df.iat[i, 5] if df.shape[1] > 5 else None  # 數量
 
-            # header row announcing a product block
-            if isinstance(c0, str) and c0.strip().startswith("產品編號"):
-                # product code usually in col1, product name in col3 (bracketed)
-                current_prod_code = norm_sku(c1) if pd.notna(c1) else ""
-                current_prod_name = clean_name(df.iat[i, 3] if df.shape[1] > 3 else "")
+        for i in range(
+            len(df)
+        ):
+
+            c0 = (
+                df.iat[i, 0]
+                if df.shape[1] > 0
+                else None
+            )
+
+            c1 = (
+                df.iat[i, 1]
+                if df.shape[1] > 1
+                else None
+            )
+
+            c2 = (
+                df.iat[i, 2]
+                if df.shape[1] > 2
+                else None
+            )
+
+            c3 = (
+                df.iat[i, 3]
+                if df.shape[1] > 3
+                else None
+            )
+
+            c5 = (
+                df.iat[i, 5]
+                if df.shape[1] > 5
+                else None
+            )
+
+
+            c0_text = (
+                str(c0).strip()
+                if pd.notna(c0)
+                else ""
+            )
+
+
+            # ----------------------------------------------------
+            # Product header
+            # ----------------------------------------------------
+
+            if (
+                c0_text
+                .startswith(
+                    "產品編號"
+                )
+            ):
+
+                current_prod_code = (
+                    norm_sku(c1)
+                    if pd.notna(c1)
+                    else ""
+                )
+
+                current_prod_name = (
+                    clean_name(c3)
+                )
+
                 continue
 
-            # skip totals/footer
-            if isinstance(c2, str) and "台幣合計" in c2:
+
+            # ----------------------------------------------------
+            # IMPORTANT:
+            # Skip subtotal / total / footer rows
+            # Check multiple columns, not only c2
+            # ----------------------------------------------------
+
+            if is_total_row(
+                c0,
+                c1,
+                c2,
+                c3
+            ):
                 continue
 
-            # date (Minguo) appears in col0; forward-fill to free lines
-            if isinstance(c0, str) and re.match(r"^\d{3}/\d{2}/\d{2}$", c0.strip()):
-                current_date = minguo_to_yyyymmdd(c0.strip())
 
-            # document number forward-fill
-            if isinstance(c1, str) and c1.strip():
-                current_doc = c1.strip()
+            # ----------------------------------------------------
+            # Date forward-fill
+            # ----------------------------------------------------
 
-            # quantity is numeric in col5 (accept "3", "3.00")
-            qty = pd.to_numeric(c5, errors="coerce")
+            if re.fullmatch(
+                r"\d{2,3}/\d{1,2}/\d{1,2}",
+                c0_text
+            ):
 
-            if pd.notna(qty) and current_prod_code and current_date:
-                records.append({
-                    "Date": current_date,
-                    "DocumentNo": current_doc,
-                    "CustomerCode_ext": str(c2).strip() if pd.notna(c2) else "",
-                    "CustomerName": str(c3).strip() if pd.notna(c3) else "",
-                    "ProductCode": current_prod_code,
-                    "ProductName": current_prod_name,
-                    "Quantity": int(float(qty))
-                })
+                current_date = (
+                    minguo_to_yyyymmdd(
+                        c0_text
+                    )
+                )
+
+
+            # ----------------------------------------------------
+            # Document number forward-fill
+            # ----------------------------------------------------
+
+            if (
+                isinstance(c1, str)
+                and c1.strip()
+            ):
+
+                current_doc = (
+                    c1.strip()
+                )
+
+
+            # ----------------------------------------------------
+            # Quantity
+            # ----------------------------------------------------
+
+            qty = pd.to_numeric(
+                c5,
+                errors="coerce"
+            )
+
+
+            if pd.isna(qty):
+                continue
+
+
+            if qty == 0:
+                continue
+
+
+            # ----------------------------------------------------
+            # Need product / date context
+            # ----------------------------------------------------
+
+            if not current_prod_code:
+                continue
+
+            if not current_date:
+                continue
+
+
+            # ----------------------------------------------------
+            # Customer
+            # ----------------------------------------------------
+
+            customer_code = (
+                str(c2).strip()
+                if pd.notna(c2)
+                else ""
+            )
+
+            customer_name = (
+                str(c3).strip()
+                if pd.notna(c3)
+                else ""
+            )
+
+
+            # Prevent totals/footer rows with numeric values
+            if (
+                not customer_code
+                and not customer_name
+            ):
+                continue
+
+
+            if is_total_row(
+                customer_code,
+                customer_name
+            ):
+                continue
+
+
+            records.append({
+
+                "Date":
+                    current_date,
+
+                "DocumentNo":
+                    current_doc,
+
+                "CustomerCode_ext":
+                    customer_code,
+
+                "CustomerName":
+                    customer_name,
+
+                "ProductCode":
+                    current_prod_code,
+
+                "ProductName":
+                    current_prod_name,
+
+                "Quantity":
+                    int(float(qty))
+            })
+
+
+        # ========================================================
+        # Validate parsed data
+        # ========================================================
 
         if not records:
-            st.warning("No valid rows found.")
+
+            st.warning(
+                "No valid rows found."
+            )
+
             st.stop()
 
-        df_txn = pd.DataFrame(records)
 
-        # Combine sales + free within the same doc/customer/product/date
-        group_keys = ["Date","DocumentNo","CustomerCode_ext","CustomerName","ProductCode","ProductName"]
-        df_txn = safe_groupby_sum(df_txn, group_keys, "Quantity")
+        df_txn = pd.DataFrame(
+            records
+        )
 
-        # ---------------------------
-        # 3) Mappings (unique-only; prefer filtered to 30030061, then global)
-        # ---------------------------
-        cust_map = pd.read_excel(mapping_file, sheet_name="Customer Mapping", dtype=str)
-        sku_map  = pd.read_excel(mapping_file, sheet_name="SKU Mapping", dtype=str)
 
-        cust_f = cust_map[cust_map["ASI_CRM_Mapping_Cust_No__c"].astype(str).str.replace(r"\.0$", "", regex=True) == "30030061"].copy()
-        sku_f  = sku_map[ sku_map["ASI_CRM_Mapping_Cust_Code__c"].astype(str).str.replace(r"\.0$", "", regex=True) == "30030061"].copy()
+        # ========================================================
+        # Combine sales + free
+        # ========================================================
 
-        def prep_cust(dfm):
+        group_keys = [
+            "Date",
+            "DocumentNo",
+            "CustomerCode_ext",
+            "CustomerName",
+            "ProductCode",
+            "ProductName"
+        ]
+
+
+        df_txn = safe_groupby_sum(
+            df_txn,
+            group_keys,
+            "Quantity"
+        )
+
+
+        # ========================================================
+        # 3) Mappings
+        # ========================================================
+
+        cust_map = pd.read_excel(
+            mapping_file,
+            sheet_name="Customer Mapping",
+            dtype=str
+        )
+
+
+        sku_map = pd.read_excel(
+            mapping_file,
+            sheet_name="SKU Mapping",
+            dtype=str
+        )
+
+
+        cust_f = cust_map[
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+            .astype(str)
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+            == "30030061"
+        ].copy()
+
+
+        sku_f = sku_map[
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+            .astype(str)
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+            == "30030061"
+        ].copy()
+
+
+        def prep_cust(
+            dfm
+        ):
+
             out = dfm.copy()
-            out["key"] = (out["ASI_CRM_Offtake_Customer_No__c"].astype(str)
-                          .str.strip().str.upper().str.replace(r"\.0$", "", regex=True)
-                          .str.replace(" ", "", regex=False))
-            out["val"] = out["ASI_CRM_JDE_Cust_No_Formula__c"].astype(str).str.strip()
-            return out[["key","val"]]
 
-        def prep_sku(dfm):
+            out["key"] = (
+                out[
+                    "ASI_CRM_Offtake_Customer_No__c"
+                ]
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .str.replace(
+                    r"\.0$",
+                    "",
+                    regex=True
+                )
+                .str.replace(
+                    " ",
+                    "",
+                    regex=False
+                )
+            )
+
+            out["val"] = (
+                out[
+                    "ASI_CRM_JDE_Cust_No_Formula__c"
+                ]
+                .astype(str)
+                .str.strip()
+            )
+
+            return out[
+                [
+                    "key",
+                    "val"
+                ]
+            ]
+
+
+        def prep_sku(
+            dfm
+        ):
+
             out = dfm.copy()
-            out["key"] = out["ASI_CRM_Offtake_Product__c"].astype(str).str.strip().str.upper()
-            out["val"] = out["ASI_CRM_SKU_Code__c"].astype(str).str.strip()
-            return out[["key","val"]]
 
-        def unique_only(kv: pd.DataFrame) -> pd.DataFrame:
-            g = kv.groupby("key")["val"].nunique().reset_index(name="n")
-            uniq = g[g["n"] == 1]["key"]
-            return kv[kv["key"].isin(uniq)].drop_duplicates(subset=["key"], keep="first")
+            out["key"] = (
+                out[
+                    "ASI_CRM_Offtake_Product__c"
+                ]
+                .astype(str)
+                .str.strip()
+                .str.upper()
+            )
 
-        cust_f_dict   = dict(zip(unique_only(prep_cust(cust_f))["key"],   unique_only(prep_cust(cust_f))["val"]))
-        cust_all_dict = dict(zip(unique_only(prep_cust(cust_map))["key"], unique_only(prep_cust(cust_map))["val"]))
-        sku_f_dict    = dict(zip(unique_only(prep_sku(sku_f))["key"],     unique_only(prep_sku(sku_f))["val"]))
-        sku_all_dict  = dict(zip(unique_only(prep_sku(sku_map))["key"],   unique_only(prep_sku(sku_map))["val"]))
+            out["val"] = (
+                out[
+                    "ASI_CRM_SKU_Code__c"
+                ]
+                .astype(str)
+                .str.strip()
+            )
 
-        # Normalize keys then map
-        df_txn["CustomerCode_norm"] = df_txn["CustomerCode_ext"].apply(norm_cust)
-        df_txn["ProductCode_norm"]  = df_txn["ProductCode"].apply(norm_sku)
+            return out[
+                [
+                    "key",
+                    "val"
+                ]
+            ]
 
-        jde_from_filtered = df_txn["CustomerCode_norm"].map(cust_f_dict)
-        jde_from_global   = df_txn["CustomerCode_norm"].map(cust_all_dict)
-        # Per your rule: leave blank if unmapped (do NOT keep external code)
-        df_txn["CustomerCode_final"] = jde_from_filtered.combine_first(jde_from_global).fillna("")
 
-        prt_from_filtered = df_txn["ProductCode_norm"].map(sku_f_dict)
-        prt_from_global   = df_txn["ProductCode_norm"].map(sku_all_dict)
-        df_txn["PRT_Product_Code"] = prt_from_filtered.fillna(prt_from_global)  # may remain NaN
+        def unique_only(
+            kv
+        ):
 
-        # ---------------------------
-        # 4) Assemble output + safe de-dup (guard by DocumentNo)
-        # ---------------------------
+            g = (
+                kv
+                .groupby("key")["val"]
+                .nunique()
+                .reset_index(
+                    name="n"
+                )
+            )
+
+            uniq = (
+                g[
+                    g["n"] == 1
+                ]["key"]
+            )
+
+            return (
+                kv[
+                    kv["key"]
+                    .isin(
+                        uniq
+                    )
+                ]
+                .drop_duplicates(
+                    subset=["key"],
+                    keep="first"
+                )
+            )
+
+
+        cust_f_clean = unique_only(
+            prep_cust(
+                cust_f
+            )
+        )
+
+        cust_all_clean = unique_only(
+            prep_cust(
+                cust_map
+            )
+        )
+
+        sku_f_clean = unique_only(
+            prep_sku(
+                sku_f
+            )
+        )
+
+        sku_all_clean = unique_only(
+            prep_sku(
+                sku_map
+            )
+        )
+
+
+        cust_f_dict = dict(
+            zip(
+                cust_f_clean["key"],
+                cust_f_clean["val"]
+            )
+        )
+
+        cust_all_dict = dict(
+            zip(
+                cust_all_clean["key"],
+                cust_all_clean["val"]
+            )
+        )
+
+        sku_f_dict = dict(
+            zip(
+                sku_f_clean["key"],
+                sku_f_clean["val"]
+            )
+        )
+
+        sku_all_dict = dict(
+            zip(
+                sku_all_clean["key"],
+                sku_all_clean["val"]
+            )
+        )
+
+
+        # ========================================================
+        # Normalize + map
+        # ========================================================
+
+        df_txn[
+            "CustomerCode_norm"
+        ] = (
+            df_txn[
+                "CustomerCode_ext"
+            ]
+            .apply(
+                norm_cust
+            )
+        )
+
+
+        df_txn[
+            "ProductCode_norm"
+        ] = (
+            df_txn[
+                "ProductCode"
+            ]
+            .apply(
+                norm_sku
+            )
+        )
+
+
+        jde_from_filtered = (
+            df_txn[
+                "CustomerCode_norm"
+            ]
+            .map(
+                cust_f_dict
+            )
+        )
+
+
+        jde_from_global = (
+            df_txn[
+                "CustomerCode_norm"
+            ]
+            .map(
+                cust_all_dict
+            )
+        )
+
+
+        df_txn[
+            "CustomerCode_final"
+        ] = (
+            jde_from_filtered
+            .combine_first(
+                jde_from_global
+            )
+            .fillna("")
+        )
+
+
+        prt_from_filtered = (
+            df_txn[
+                "ProductCode_norm"
+            ]
+            .map(
+                sku_f_dict
+            )
+        )
+
+
+        prt_from_global = (
+            df_txn[
+                "ProductCode_norm"
+            ]
+            .map(
+                sku_all_dict
+            )
+        )
+
+
+        df_txn[
+            "PRT_Product_Code"
+        ] = (
+            prt_from_filtered
+            .combine_first(
+                prt_from_global
+            )
+        )
+
+
+        # ========================================================
+        # 4) Final
+        # ========================================================
+
         df_final = pd.DataFrame({
-            "Type": "INV",
-            "Action": "U",
-            "GroupCode": "30030061",
-            "GroupName": "合歡 OFF",
-            "CustomerCode": df_txn["CustomerCode_final"],     # blank if unmapped
-            "CustomerName": df_txn["CustomerName"],
-            "Date": df_txn["Date"],
-            "PRT_Product_Code": df_txn["PRT_Product_Code"],
-            "ProductCode": df_txn["ProductCode_norm"],
-            "ProductName": df_txn["ProductName"],
-            "Quantity": df_txn["Quantity"].astype(int),
-            "DocumentNo": df_txn["DocumentNo"]
+
+            "Type":
+                "INV",
+
+            "Action":
+                "U",
+
+            "GroupCode":
+                "30030061",
+
+            "GroupName":
+                "合歡 OFF",
+
+            "CustomerCode":
+                df_txn[
+                    "CustomerCode_final"
+                ],
+
+            "CustomerName":
+                df_txn[
+                    "CustomerName"
+                ],
+
+            "Date":
+                df_txn[
+                    "Date"
+                ],
+
+            "PRT_Product_Code":
+                df_txn[
+                    "PRT_Product_Code"
+                ],
+
+            "ProductCode":
+                df_txn[
+                    "ProductCode_norm"
+                ],
+
+            "ProductName":
+                df_txn[
+                    "ProductName"
+                ],
+
+            "Quantity":
+                df_txn[
+                    "Quantity"
+                ].astype(int),
+
+            "DocumentNo":
+                df_txn[
+                    "DocumentNo"
+                ]
         })
 
-        dedup_keys = ["DocumentNo","CustomerCode","Date","ProductCode","ProductName","Quantity"]
-        df_final = safe_drop_duplicates(df_final, dedup_keys)
 
-        # ---------------------------
-        # 5) Preview & Export (no headers / no index)
-        # ---------------------------
-        st.write("✅ Processed Data Preview:")
-        show_mapping_preview(df_final)
+        # ========================================================
+        # Safe de-duplication
+        # ========================================================
 
-        output_filename = "30030061 transformation.xlsx"
-        df_final.to_excel(output_filename, index=False, header=False)
-        with open(output_filename, "rb") as f:
+        dedup_keys = [
+            "DocumentNo",
+            "CustomerCode",
+            "Date",
+            "ProductCode",
+            "ProductName",
+            "Quantity"
+        ]
+
+
+        df_final = (
+            safe_drop_duplicates(
+                df_final,
+                dedup_keys
+            )
+        )
+
+
+        # ========================================================
+        # Preview
+        # ========================================================
+
+        st.write(
+            "✅ Processed Data Preview:"
+        )
+
+        show_mapping_preview(
+            df_final
+        )
+
+
+        # ========================================================
+        # Export
+        # ========================================================
+
+        export_cols = [
+            "Type",
+            "Action",
+            "GroupCode",
+            "GroupName",
+            "CustomerCode",
+            "CustomerName",
+            "Date",
+            "PRT_Product_Code",
+            "ProductCode",
+            "ProductName",
+            "Quantity"
+        ]
+
+
+        output_filename = (
+            "30030061_合歡OFF_transformation.xlsx"
+        )
+
+
+        df_final[
+            export_cols
+        ].to_excel(
+            output_filename,
+            index=False,
+            header=False
+        )
+
+
+        with open(
+            output_filename,
+            "rb"
+        ) as f:
+
             st.download_button(
                 label="📥 Download Processed File",
                 data=f,
@@ -6535,222 +7393,998 @@ elif transformation_choice == "30030021 合歡 ON":
     import streamlit as st
     from io import BytesIO
 
-    # ---- Uploaders (allow .xls / .xlsx)
-    raw_data_file = st.file_uploader("Upload Raw Sales Data (.xls/.xlsx)", type=["xls", "xlsx"], key="hehuan_on_raw")
-    mapping_file  = st.file_uploader("Upload Mapping File (.xls/.xlsx)",  type=["xls", "xlsx"], key="hehuan_on_map")
+    # ============================================================
+    # Uploaders
+    # ============================================================
+
+    raw_data_file = st.file_uploader(
+        "Upload Raw Sales Data (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="hehuan_on_raw"
+    )
+
+    mapping_file = st.file_uploader(
+        "Upload Mapping File (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="hehuan_on_map"
+    )
+
 
     if raw_data_file is not None and mapping_file is not None:
-        # ---------------- Engine helpers (fixes xlrd reading .xlsx error) ----------------
+
+        # ========================================================
+        # Helpers
+        # ========================================================
+
         def pick_engine(uploaded):
+
             name = (uploaded.name or "").lower()
+
             if name.endswith(".xlsx") or ".xlsx" in name:
-                return "openpyxl"   # force openpyxl for any .xlsx (even weird names like .xls.xlsx)
+                return "openpyxl"
+
             if name.endswith(".xls"):
                 return "xlrd"
-            return None  # let pandas choose
+
+            return None
+
 
         def to_buffer(uploaded_file):
+
             data = uploaded_file.read()
-            return data, BytesIO(data)  # (bytes, reusable buffer)
 
-        def read_excel_safe(buf_bytes, sheet_name=0, header=None, engine=None, **kwargs):
-            # try chosen engine
+            return data, BytesIO(data)
+
+
+        def read_excel_safe(
+            buf_bytes,
+            sheet_name=0,
+            header=None,
+            engine=None,
+            **kwargs
+        ):
+
             try:
-                return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=engine, **kwargs)
-            except Exception:
-                # try without engine (let pandas decide)
-                try:
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, **kwargs)
-                except Exception:
-                    # last fallback: alternate engine
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=alt, **kwargs)
 
-        def excel_file_safe(buf_bytes, engine=None):
+                return pd.read_excel(
+                    BytesIO(buf_bytes),
+                    sheet_name=sheet_name,
+                    header=header,
+                    engine=engine,
+                    **kwargs
+                )
+
+            except Exception:
+
+                try:
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        **kwargs
+                    )
+
+                except Exception:
+
+                    alt = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        engine=alt,
+                        **kwargs
+                    )
+
+
+        def excel_file_safe(
+            buf_bytes,
+            engine=None
+        ):
+
             try:
-                return pd.ExcelFile(BytesIO(buf_bytes), engine=engine)
+
+                return pd.ExcelFile(
+                    BytesIO(buf_bytes),
+                    engine=engine
+                )
+
             except Exception:
+
                 try:
-                    return pd.ExcelFile(BytesIO(buf_bytes))  # let pandas decide
+
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes)
+                    )
+
                 except Exception:
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.ExcelFile(BytesIO(buf_bytes), engine=alt)
 
-        raw_eng = pick_engine(raw_data_file)
-        map_eng = pick_engine(mapping_file)
-        raw_bytes, _ = to_buffer(raw_data_file)
-        map_bytes, _  = to_buffer(mapping_file)
+                    alt = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
 
-        # ---------------- Utilities ----------------
-        def minguo_to_ymd(s: object) -> str:
-            """Convert Minguo date '114/05/07' → '20250507'. Return '' if not match."""
-            if pd.isna(s):
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes),
+                        engine=alt
+                    )
+
+
+        def minguo_to_ymd(value):
+
+            if pd.isna(value):
                 return ""
-            s = str(s).strip()
-            m = re.match(r"^(\d{3})/(\d{2})/(\d{2})$", s)
-            if not m:
-                return ""
-            y = int(m.group(1)) + 1911
-            return f"{y:04d}{int(m.group(2)):02d}{int(m.group(3)):02d}"
 
-        def unique_only_map(df, key_col, val_col, normalize=lambda s: s, group_col=None):
-            """Build key->val map taking the first value for each key."""
+            s = str(value).strip()
+
+            match = re.fullmatch(
+                r"(\d{2,4})/(\d{1,2})/(\d{1,2})",
+                s
+            )
+
+            if match:
+
+                year = int(match.group(1))
+                month = int(match.group(2))
+                day = int(match.group(3))
+
+                if year < 1911:
+                    year += 1911
+
+                try:
+
+                    return pd.Timestamp(
+                        year=year,
+                        month=month,
+                        day=day
+                    ).strftime("%Y%m%d")
+
+                except Exception:
+                    return ""
+
+            try:
+
+                dt = pd.to_datetime(
+                    s,
+                    errors="coerce"
+                )
+
+                if pd.notna(dt):
+                    return dt.strftime("%Y%m%d")
+
+            except Exception:
+                pass
+
+            return ""
+
+
+        def norm_code(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+                .replace(" ", "")
+                .replace(".0", "")
+            )
+
+
+        def norm_sku(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+            )
+
+
+        # ========================================================
+        # Summary / subtotal detector
+        # ========================================================
+
+        TOTAL_KEYWORDS = [
+            "小計",
+            "合計",
+            "總計",
+            "台幣合計",
+            "本頁合計",
+            "累計",
+            "數量合計",
+            "金額合計",
+            "總金額",
+            "TOTAL",
+            "SUBTOTAL",
+            "GRAND TOTAL"
+        ]
+
+
+        def is_total_row(*values):
+
+            row_text = " ".join(
+                str(v).strip().upper()
+                for v in values
+                if pd.notna(v)
+            )
+
+            row_text = (
+                row_text
+                .replace("\u3000", "")
+                .replace("\xa0", "")
+                .replace(" ", "")
+            )
+
+            return any(
+                keyword
+                .upper()
+                .replace(" ", "")
+                in row_text
+                for keyword in TOTAL_KEYWORDS
+            )
+
+
+        def unique_only_map(
+            df,
+            key_col,
+            val_col,
+            normalize=lambda s: s,
+            group_col=None
+        ):
+
             if group_col:
-                # Check if group_col is a column name or a literal value
-                if group_col in df.columns:
-                    tmp = df[[key_col, val_col, group_col]].dropna().copy()
-                    tmp["key"] = tmp[key_col].astype(str).map(normalize) + "|" + tmp[group_col].astype(str)
+
+                if (
+                    isinstance(group_col, str)
+                    and group_col in df.columns
+                ):
+
+                    tmp = df[
+                        [
+                            key_col,
+                            val_col,
+                            group_col
+                        ]
+                    ].dropna().copy()
+
+                    tmp["key"] = (
+                        tmp[key_col]
+                        .astype(str)
+                        .map(normalize)
+                        + "|"
+                        + tmp[group_col]
+                        .astype(str)
+                        .str.replace(
+                            r"\.0$",
+                            "",
+                            regex=True
+                        )
+                    )
+
                 else:
-                    tmp = df[[key_col, val_col]].dropna().copy()
-                    tmp["key"] = tmp[key_col].astype(str).map(normalize) + "|" + str(group_col)
+
+                    tmp = df[
+                        [
+                            key_col,
+                            val_col
+                        ]
+                    ].dropna().copy()
+
+                    tmp["key"] = (
+                        tmp[key_col]
+                        .astype(str)
+                        .map(normalize)
+                        + "|"
+                        + str(group_col)
+                    )
+
             else:
-                tmp = df[[key_col, val_col]].dropna().copy()
-                tmp["key"] = tmp[key_col].astype(str).map(normalize)
-            tmp["val"] = tmp[val_col].astype(str).str.strip()
-            tmp = tmp.drop_duplicates(subset="key", keep="first")
-            return dict(zip(tmp["key"], tmp["val"]))
 
-        norm_code = lambda s: str(s).strip().upper().replace(" ", "").replace(".0", "")
-        norm_sku  = lambda s: str(s).strip().upper()
+                tmp = df[
+                    [
+                        key_col,
+                        val_col
+                    ]
+                ].dropna().copy()
 
-        # ---------------- 1) Parse all sheets ----------------
-        xls = excel_file_safe(raw_bytes, engine=raw_eng)
+                tmp["key"] = (
+                    tmp[key_col]
+                    .astype(str)
+                    .map(normalize)
+                )
+
+            tmp["val"] = (
+                tmp[val_col]
+                .astype(str)
+                .str.strip()
+            )
+
+            tmp = tmp.drop_duplicates(
+                subset="key",
+                keep="first"
+            )
+
+            return dict(
+                zip(
+                    tmp["key"],
+                    tmp["val"]
+                )
+            )
+
+
+        # ========================================================
+        # Read files
+        # ========================================================
+
+        raw_eng = pick_engine(
+            raw_data_file
+        )
+
+        map_eng = pick_engine(
+            mapping_file
+        )
+
+        raw_bytes, _ = to_buffer(
+            raw_data_file
+        )
+
+        map_bytes, _ = to_buffer(
+            mapping_file
+        )
+
+
+        # ========================================================
+        # 1) Parse all sheets
+        # ========================================================
+
+        xls = excel_file_safe(
+            raw_bytes,
+            engine=raw_eng
+        )
+
         sheets = xls.sheet_names
 
-        def parse_sheet(sheet_name: str) -> pd.DataFrame:
-            df = read_excel_safe(raw_bytes, sheet_name=sheet_name, header=None, engine=raw_eng)
+
+        def parse_sheet(
+            sheet_name
+        ):
+
+            df = read_excel_safe(
+                raw_bytes,
+                sheet_name=sheet_name,
+                header=None,
+                engine=raw_eng
+            )
+
             if df.empty:
                 return pd.DataFrame()
 
             recs = []
+
             current_prod_code = ""
             current_prod_name = ""
 
-            for r in range(len(df)):
-                c0 = df.iat[r, 0] if 0 < df.shape[1] else None
-                s0 = str(c0).strip() if pd.notna(c0) else ""
 
-                # Product header line: "產品編號：" in col0, code in col1, name in col3
-                if s0.startswith("產品編號"):
-                    code = str(df.iat[r, 1]).strip().upper() if (df.shape[1] > 1 and pd.notna(df.iat[r, 1])) else ""
-                    name = str(df.iat[r, 3]).strip() if (df.shape[1] > 3 and pd.notna(df.iat[r, 3])) else ""
-                    name = name.lstrip("[").strip()
-                    current_prod_code, current_prod_name = code, name
+            for r in range(
+                len(df)
+            ):
+
+                c0 = (
+                    df.iat[r, 0]
+                    if df.shape[1] > 0
+                    else None
+                )
+
+                c1 = (
+                    df.iat[r, 1]
+                    if df.shape[1] > 1
+                    else None
+                )
+
+                c2 = (
+                    df.iat[r, 2]
+                    if df.shape[1] > 2
+                    else None
+                )
+
+                c3 = (
+                    df.iat[r, 3]
+                    if df.shape[1] > 3
+                    else None
+                )
+
+                c5 = (
+                    df.iat[r, 5]
+                    if df.shape[1] > 5
+                    else None
+                )
+
+
+                s0 = (
+                    str(c0).strip()
+                    if pd.notna(c0)
+                    else ""
+                )
+
+
+                # ----------------------------------------------------
+                # Product header
+                # ----------------------------------------------------
+
+                if s0.startswith(
+                    "產品編號"
+                ):
+
+                    current_prod_code = (
+                        norm_sku(c1)
+                        if pd.notna(c1)
+                        else ""
+                    )
+
+                    current_prod_name = (
+                        str(c3).strip()
+                        if pd.notna(c3)
+                        else ""
+                    )
+
+                    current_prod_name = (
+                        current_prod_name
+                        .lstrip("[【")
+                        .rstrip("]】")
+                        .strip()
+                    )
+
                     continue
 
-                # Detail line begins with Minguo date like "114/05/07"
-                if re.match(r"^\d{3}/\d{2}/\d{2}$", s0):
-                    date_ymd = minguo_to_ymd(s0)
-                    doc_no   = str(df.iat[r, 1]).strip() if (df.shape[1] > 1 and pd.notna(df.iat[r, 1])) else ""
-                    cust_ext = str(df.iat[r, 2]).strip() if (df.shape[1] > 2 and pd.notna(df.iat[r, 2])) else ""
-                    cust_nm  = str(df.iat[r, 3]).strip() if (df.shape[1] > 3 and pd.notna(df.iat[r, 3])) else ""
-                    qty      = pd.to_numeric(df.iat[r, 5] if df.shape[1] > 5 else None, errors="coerce")
 
-                    if current_prod_code and cust_nm and pd.notna(qty) and qty != 0:
-                        recs.append({
-                            "Date": date_ymd,
-                            "CustomerCode_ext": cust_ext,
-                            "CustomerName": cust_nm,
-                            "ProductCode": current_prod_code,
-                            "ProductName": current_prod_name,
-                            "Quantity": int(qty),
-                            "DocNo": doc_no,
-                            "Sheet": sheet_name
-                        })
+                # ----------------------------------------------------
+                # Remove subtotal / total rows
+                # ----------------------------------------------------
 
-            return pd.DataFrame(recs)
+                if is_total_row(
+                    c0,
+                    c1,
+                    c2,
+                    c3
+                ):
+                    continue
 
-        parts, parse_log = [], []
-        for s in sheets:
+
+                # ----------------------------------------------------
+                # Transaction row must begin with Minguo date
+                # ----------------------------------------------------
+
+                if not re.fullmatch(
+                    r"\d{2,3}/\d{1,2}/\d{1,2}",
+                    s0
+                ):
+                    continue
+
+
+                if not current_prod_code:
+                    continue
+
+
+                date_ymd = (
+                    minguo_to_ymd(
+                        s0
+                    )
+                )
+
+                doc_no = (
+                    str(c1).strip()
+                    if pd.notna(c1)
+                    else ""
+                )
+
+                cust_ext = (
+                    str(c2).strip()
+                    if pd.notna(c2)
+                    else ""
+                )
+
+                cust_name = (
+                    str(c3).strip()
+                    if pd.notna(c3)
+                    else ""
+                )
+
+
+                # Must have actual customer
+                if (
+                    not cust_ext
+                    and not cust_name
+                ):
+                    continue
+
+
+                qty = pd.to_numeric(
+                    c5,
+                    errors="coerce"
+                )
+
+
+                if (
+                    pd.isna(qty)
+                    or qty == 0
+                ):
+                    continue
+
+
+                # ----------------------------------------------------
+                # Return logic
+                # ----------------------------------------------------
+
+                is_return = any(
+                    keyword in doc_no
+                    for keyword in [
+                        "退",
+                        "銷退",
+                        "退貨",
+                        "退回"
+                    ]
+                )
+
+                quantity = (
+                    -abs(int(float(qty)))
+                    if is_return
+                    else int(float(qty))
+                )
+
+
+                recs.append({
+
+                    "Date":
+                        date_ymd,
+
+                    "CustomerCode_ext":
+                        cust_ext,
+
+                    "CustomerName":
+                        cust_name,
+
+                    "ProductCode":
+                        current_prod_code,
+
+                    "ProductName":
+                        current_prod_name,
+
+                    "Quantity":
+                        quantity,
+
+                    "DocNo":
+                        doc_no,
+
+                    "Sheet":
+                        sheet_name
+                })
+
+
+            return pd.DataFrame(
+                recs
+            )
+
+
+        parts = []
+        parse_log = []
+
+
+        for sheet in sheets:
+
             try:
-                p = parse_sheet(s)
-                if not p.empty:
-                    parts.append(p)
-                parse_log.append(f"{s}: {len(p)} rows")
+
+                part = parse_sheet(
+                    sheet
+                )
+
+                if not part.empty:
+                    parts.append(
+                        part
+                    )
+
+                parse_log.append(
+                    f"{sheet}: {len(part)} rows"
+                )
+
             except Exception as e:
-                parse_log.append(f"{s}: ERROR → {e}")
+
+                parse_log.append(
+                    f"{sheet}: ERROR → {e}"
+                )
+
 
         if not parts:
-            st.error("No valid rows found in any sheet.\n\nParse summary:\n" + "\n".join(parse_log))
+
+            st.error(
+                "No valid rows found in any sheet.\n\n"
+                "Parse summary:\n"
+                + "\n".join(parse_log)
+            )
+
             st.stop()
 
-        raw_extracted = pd.concat(parts, ignore_index=True)
 
-        # ---------------- 2) Mappings (unique-only; prefer 30030021, then global) ----------------
-        # IMPORTANT: read with header=0 so column names exist
-        cust_map = read_excel_safe(map_bytes, sheet_name="Customer Mapping", dtype=str, header=0, engine=map_eng)
-        sku_map  = read_excel_safe(map_bytes, sheet_name="SKU Mapping",    dtype=str, header=0, engine=map_eng)
+        raw_extracted = pd.concat(
+            parts,
+            ignore_index=True
+        )
 
-        # normalize column labels (trim stray whitespace)
-        cust_map.columns = cust_map.columns.map(lambda x: str(x).strip())
-        sku_map.columns  = sku_map.columns.map(lambda x: str(x).strip())
 
-        # proceed with expected columns
-        cust_map["ASI_CRM_Mapping_Cust_No__c"] = normalize_key(cust_map["ASI_CRM_Mapping_Cust_No__c"])
-        sku_map["ASI_CRM_Mapping_Cust_Code__c"] = normalize_key(sku_map["ASI_CRM_Mapping_Cust_Code__c"])
+        # ========================================================
+        # 2) Mapping
+        # ========================================================
 
-        cust_f = cust_map[normalize_key(cust_map["ASI_CRM_Mapping_Cust_No__c"]) == "30030021"].copy()
-        sku_f  = sku_map[normalize_key(sku_map["ASI_CRM_Mapping_Cust_Code__c"]) == "30030021"].copy()
+        cust_map = read_excel_safe(
+            map_bytes,
+            sheet_name="Customer Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
 
-        m_cust_f = unique_only_map(cust_f,  "ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code, group_col="30030021")
-        m_cust_g = unique_only_map(cust_map,"ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code, group_col="ASI_CRM_Mapping_Cust_No__c")
-        m_sku_f  = unique_only_map(sku_f,   "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku, group_col="30030021")
-        m_sku_g  = unique_only_map(sku_map, "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku, group_col="ASI_CRM_Mapping_Cust_Code__c")
+        sku_map = read_excel_safe(
+            map_bytes,
+            sheet_name="SKU Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
 
-        df_m = raw_extracted.copy()
-        df_m["CustomerCode_norm"] = df_m["CustomerCode_ext"].map(norm_code)
-        df_m["CustomerCode"] = (df_m["CustomerCode_norm"] + '|30030021').map(m_cust_f).fillna(
-                                df_m["CustomerCode_norm"].map(m_cust_g)
-                              ).fillna("")  # leave blank if unmapped (non-forced)
 
-        df_m["ProductCode_norm"] = df_m["ProductCode"].map(norm_sku)
-        df_m["PRT_Product_Code"] = (df_m["ProductCode_norm"] + '|30030021').map(m_sku_f).fillna(
-                                    df_m["ProductCode_norm"].map(m_sku_g)
-                                  ).fillna("")
+        cust_map.columns = (
+            cust_map.columns
+            .map(
+                lambda x:
+                str(x).strip()
+            )
+        )
 
-        # ---------------- 3) Assemble final + aggregate duplicates ----------------
+        sku_map.columns = (
+            sku_map.columns
+            .map(
+                lambda x:
+                str(x).strip()
+            )
+        )
+
+
+        cust_map[
+            "ASI_CRM_Mapping_Cust_No__c"
+        ] = normalize_key(
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+        )
+
+        sku_map[
+            "ASI_CRM_Mapping_Cust_Code__c"
+        ] = normalize_key(
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+        )
+
+
+        cust_f = cust_map[
+            normalize_key(
+                cust_map[
+                    "ASI_CRM_Mapping_Cust_No__c"
+                ]
+            ) == "30030021"
+        ].copy()
+
+
+        sku_f = sku_map[
+            normalize_key(
+                sku_map[
+                    "ASI_CRM_Mapping_Cust_Code__c"
+                ]
+            ) == "30030021"
+        ].copy()
+
+
+        m_cust_f = unique_only_map(
+            cust_f,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code,
+            group_col="30030021"
+        )
+
+
+        m_cust_g = unique_only_map(
+            cust_map,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code,
+            group_col="ASI_CRM_Mapping_Cust_No__c"
+        )
+
+
+        m_sku_f = unique_only_map(
+            sku_f,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku,
+            group_col="30030021"
+        )
+
+
+        m_sku_g = unique_only_map(
+            sku_map,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku,
+            group_col="ASI_CRM_Mapping_Cust_Code__c"
+        )
+
+
+        df_m = (
+            raw_extracted
+            .copy()
+        )
+
+
+        df_m[
+            "CustomerCode_norm"
+        ] = (
+            df_m[
+                "CustomerCode_ext"
+            ]
+            .map(
+                norm_code
+            )
+        )
+
+
+        df_m[
+            "CustomerCode"
+        ] = (
+
+            (
+                df_m[
+                    "CustomerCode_norm"
+                ]
+                + "|30030021"
+            )
+            .map(
+                m_cust_f
+            )
+            .fillna(
+                df_m[
+                    "CustomerCode_norm"
+                ]
+                .map(
+                    m_cust_g
+                )
+            )
+            .fillna("")
+        )
+
+
+        df_m[
+            "ProductCode_norm"
+        ] = (
+            df_m[
+                "ProductCode"
+            ]
+            .map(
+                norm_sku
+            )
+        )
+
+
+        df_m[
+            "PRT_Product_Code"
+        ] = (
+
+            (
+                df_m[
+                    "ProductCode_norm"
+                ]
+                + "|30030021"
+            )
+            .map(
+                m_sku_f
+            )
+            .fillna(
+                df_m[
+                    "ProductCode_norm"
+                ]
+                .map(
+                    m_sku_g
+                )
+            )
+            .fillna("")
+        )
+
+
+        # ========================================================
+        # 3) Final
+        # ========================================================
+
         final = pd.DataFrame({
-            "Type": "INV",
-            "Action": "U",
-            "GroupCode": "30030021",
-            "GroupName": "合歡 ON",
-            "CustomerCode": df_m["CustomerCode"],
-            "CustomerName": df_m["CustomerName"],
-            "Date": df_m["Date"],
-            "PRT_Product_Code": df_m["PRT_Product_Code"],
-            "ProductCode": df_m["ProductCode_norm"],
-            "ProductName": df_m["ProductName"],
-            "Quantity": df_m["Quantity"].astype(int),
+
+            "Type":
+                "INV",
+
+            "Action":
+                "U",
+
+            "GroupCode":
+                "30030021",
+
+            "GroupName":
+                "合歡 ON",
+
+            "CustomerCode":
+                df_m[
+                    "CustomerCode"
+                ],
+
+            "CustomerName":
+                df_m[
+                    "CustomerName"
+                ],
+
+            "Date":
+                df_m[
+                    "Date"
+                ],
+
+            "PRT_Product_Code":
+                df_m[
+                    "PRT_Product_Code"
+                ],
+
+            "ProductCode":
+                df_m[
+                    "ProductCode_norm"
+                ],
+
+            "ProductName":
+                df_m[
+                    "ProductName"
+                ],
+
+            "Quantity":
+                df_m[
+                    "Quantity"
+                ].astype(int)
         })
 
-        final = protect_unmapped_values(final)
-        final = final.groupby(
-            ["Type","Action","GroupCode","GroupName",
-             "CustomerCode","CustomerName","Date",
-             "PRT_Product_Code","ProductCode","ProductName"],
-            as_index=False,
-            dropna=False
-        )["Quantity"].sum().sort_values(["Date","ProductCode","CustomerName"]).reset_index(drop=True)
 
-        # ---------------- UI ----------------
-        st.write("✅ Processed Data Preview (first 20 rows):")
-        show_mapping_preview(final, max_rows=20)
+        final = protect_unmapped_values(
+            final
+        )
 
-        with st.expander("🔎 Parse & Mapping Summary"):
-            unmapped_cust = int((final["CustomerCode"] == "").sum())
-            unmapped_sku  = int((final["PRT_Product_Code"] == "").sum())
-            st.code("\n".join(parse_log))
-            st.write(f"Total rows: {len(final)} | Unmapped customers: {unmapped_cust} | Unmapped SKUs: {unmapped_sku}")
 
-        # ---------------- Download (no headers, no index) ----------------
-        export_cols = ["Type","Action","GroupCode","GroupName",
-                       "CustomerCode","CustomerName","Date",
-                       "PRT_Product_Code","ProductCode","ProductName","Quantity"]
-        out_name = "30030021_合歡ON_transformation.xlsx"
-        final[export_cols].to_excel(out_name, index=False, header=False)
-        with open(out_name, "rb") as f:
-            st.download_button("📥 Download Processed File", f, file_name=out_name)
+        final = (
+            final
+            .groupby(
+                [
+                    "Type",
+                    "Action",
+                    "GroupCode",
+                    "GroupName",
+                    "CustomerCode",
+                    "CustomerName",
+                    "Date",
+                    "PRT_Product_Code",
+                    "ProductCode",
+                    "ProductName"
+                ],
+                as_index=False,
+                dropna=False
+            )["Quantity"]
+            .sum()
+            .sort_values(
+                [
+                    "Date",
+                    "ProductCode",
+                    "CustomerName"
+                ]
+            )
+            .reset_index(
+                drop=True
+            )
+        )
 
+
+        # ========================================================
+        # Preview
+        # ========================================================
+
+        st.write(
+            "✅ Processed Data Preview (first 20 rows):"
+        )
+
+        show_mapping_preview(
+            final,
+            max_rows=20
+        )
+
+
+        with st.expander(
+            "🔎 Parse & Mapping Summary"
+        ):
+
+            unmapped_cust = int(
+                (
+                    final[
+                        "CustomerCode"
+                    ] == ""
+                ).sum()
+            )
+
+            unmapped_sku = int(
+                (
+                    final[
+                        "PRT_Product_Code"
+                    ] == ""
+                ).sum()
+            )
+
+            st.code(
+                "\n".join(
+                    parse_log
+                )
+            )
+
+            st.write(
+                f"Total rows: {len(final)} | "
+                f"Unmapped customers: {unmapped_cust} | "
+                f"Unmapped SKUs: {unmapped_sku}"
+            )
+
+
+        # ========================================================
+        # Export
+        # ========================================================
+
+        export_cols = [
+            "Type",
+            "Action",
+            "GroupCode",
+            "GroupName",
+            "CustomerCode",
+            "CustomerName",
+            "Date",
+            "PRT_Product_Code",
+            "ProductCode",
+            "ProductName",
+            "Quantity"
+        ]
+
+
+        out_name = (
+            "30030021_合歡ON_transformation.xlsx"
+        )
+
+
+        final[
+            export_cols
+        ].to_excel(
+            out_name,
+            index=False,
+            header=False
+        )
+
+
+        with open(
+            out_name,
+            "rb"
+        ) as f:
+
+            st.download_button(
+                "📥 Download Processed File",
+                f,
+                file_name=out_name
+            )
 elif transformation_choice == "30030083 東瀛":
     import re
     import pandas as pd
@@ -7784,191 +9418,1142 @@ elif transformation_choice == "30020023 松勇ON":
 
 elif transformation_choice == "30020177 富為MM(甲揚)":
 
-    raw_data_file = st.file_uploader("Upload Raw Sales Data (.xls/.xlsx)", type=["xls", "xlsx"], key="fu_wei_raw")
-    mapping_file  = st.file_uploader("Upload Mapping File (.xls/.xlsx)",  type=["xls", "xlsx"], key="fu_wei_map")
+    import re
+    import pandas as pd
+    import streamlit as st
+    from io import BytesIO
+
+    # ============================================================
+    # Uploaders
+    # ============================================================
+
+    raw_data_file = st.file_uploader(
+        "Upload Raw Sales Data (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="fu_wei_raw"
+    )
+
+    mapping_file = st.file_uploader(
+        "Upload Mapping File (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="fu_wei_map"
+    )
+
 
     if raw_data_file is not None and mapping_file is not None:
-        from io import BytesIO
-        
+
+        # ========================================================
+        # Helpers
+        # ========================================================
+
         def pick_engine(uploaded):
+
             name = (uploaded.name or "").lower()
+
             if name.endswith(".xlsx") or ".xlsx" in name:
                 return "openpyxl"
+
             if name.endswith(".xls"):
                 return "xlrd"
+
             return None
 
+
         def to_buffer(uploaded_file):
+
             data = uploaded_file.read()
+
             return data, BytesIO(data)
 
-        def read_excel_safe(buf_bytes, sheet_name=0, header=None, engine=None, **kwargs):
+
+        def read_excel_safe(
+            buf_bytes,
+            sheet_name=0,
+            header=None,
+            engine=None,
+            **kwargs
+        ):
+
             try:
-                return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=engine, **kwargs)
-            except Exception:
-                try:
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, **kwargs)
-                except Exception:
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=alt, **kwargs)
 
-        def excel_file_safe(buf_bytes, engine=None):
+                return pd.read_excel(
+                    BytesIO(buf_bytes),
+                    sheet_name=sheet_name,
+                    header=header,
+                    engine=engine,
+                    **kwargs
+                )
+
+            except Exception:
+
+                try:
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        **kwargs
+                    )
+
+                except Exception:
+
+                    alt = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        engine=alt,
+                        **kwargs
+                    )
+
+
+        def excel_file_safe(
+            buf_bytes,
+            engine=None
+        ):
+
             try:
-                return pd.ExcelFile(BytesIO(buf_bytes), engine=engine)
+
+                return pd.ExcelFile(
+                    BytesIO(buf_bytes),
+                    engine=engine
+                )
+
             except Exception:
+
                 try:
-                    return pd.ExcelFile(BytesIO(buf_bytes))
+
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes)
+                    )
+
                 except Exception:
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.ExcelFile(BytesIO(buf_bytes), engine=alt)
 
-        raw_eng = pick_engine(raw_data_file)
-        map_eng = pick_engine(mapping_file)
-        raw_bytes, _ = to_buffer(raw_data_file)
-        map_bytes, _  = to_buffer(mapping_file)
+                    alt = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
 
-        xls = excel_file_safe(raw_bytes, engine=raw_eng)
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes),
+                        engine=alt
+                    )
+
+
+        def norm_code(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+                .replace(" ", "")
+                .replace(".0", "")
+            )
+
+
+        def norm_sku(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+            )
+
+
+        # ========================================================
+        # Summary / subtotal detector
+        # ========================================================
+
+        TOTAL_KEYWORDS = [
+            "小計",
+            "合計",
+            "總計",
+            "台幣合計",
+            "本頁合計",
+            "累計",
+            "數量合計",
+            "金額合計",
+            "總金額",
+            "TOTAL",
+            "SUBTOTAL",
+            "GRAND TOTAL"
+        ]
+
+
+        def is_total_row(*values):
+
+            row_text = " ".join(
+                str(v).strip().upper()
+                for v in values
+                if pd.notna(v)
+            )
+
+            row_text = (
+                row_text
+                .replace("\u3000", "")
+                .replace("\xa0", "")
+                .replace(" ", "")
+            )
+
+            return any(
+                keyword
+                .upper()
+                .replace(" ", "")
+                in row_text
+                for keyword in TOTAL_KEYWORDS
+            )
+
+
+        def unique_only_map(
+            dfm,
+            key_col,
+            val_col,
+            normalize=lambda s: s
+        ):
+
+            tmp = dfm[
+                [
+                    key_col,
+                    val_col
+                ]
+            ].dropna().copy()
+
+            tmp["key"] = (
+                tmp[key_col]
+                .astype(str)
+                .map(normalize)
+            )
+
+            tmp["val"] = (
+                tmp[val_col]
+                .astype(str)
+                .str.strip()
+            )
+
+            counts = (
+                tmp
+                .groupby("key")["val"]
+                .nunique()
+                .reset_index(
+                    name="n"
+                )
+            )
+
+            uniq_keys = set(
+                counts[
+                    counts["n"] == 1
+                ]["key"]
+            )
+
+            tmp = (
+                tmp[
+                    tmp["key"]
+                    .isin(
+                        uniq_keys
+                    )
+                ]
+                .drop_duplicates(
+                    subset="key",
+                    keep="first"
+                )
+            )
+
+            return dict(
+                zip(
+                    tmp["key"],
+                    tmp["val"]
+                )
+            )
+
+
+        # ========================================================
+        # Read files
+        # ========================================================
+
+        raw_eng = pick_engine(
+            raw_data_file
+        )
+
+        map_eng = pick_engine(
+            mapping_file
+        )
+
+        raw_bytes, _ = to_buffer(
+            raw_data_file
+        )
+
+        map_bytes, _ = to_buffer(
+            mapping_file
+        )
+
+
+        # ========================================================
+        # 1) Find target worksheet
+        # ========================================================
+
+        xls = excel_file_safe(
+            raw_bytes,
+            engine=raw_eng
+        )
+
+
         sheet_name = None
+
         for sn in xls.sheet_names:
-            if str(sn).strip() == "大盤大 (02)":
+
+            if (
+                str(sn).strip()
+                == "大盤大 (02)"
+            ):
+
                 sheet_name = sn
                 break
+
+
         if sheet_name is None:
-            sheet_name = xls.sheet_names[0]
 
-        df0 = read_excel_safe(raw_bytes, sheet_name=sheet_name, header=None, engine=raw_eng)
+            sheet_name = (
+                xls.sheet_names[0]
+            )
 
-        hdr_row = None
-        for i in range(min(20, len(df0))):
-            row = [str(x).strip() if pd.notna(x) else "" for x in df0.iloc[i].tolist()]
-            if ("單據日期" in row) and ("客戶編號" in row) and ("貨品編號" in row) and ("貨品名稱" in row):
-                hdr_row = i
+
+        # ========================================================
+        # 2) Read raw sheet
+        # ========================================================
+
+        df0 = read_excel_safe(
+            raw_bytes,
+            sheet_name=sheet_name,
+            header=None,
+            engine=raw_eng
+        )
+
+
+        # ========================================================
+        # 3) Find header row
+        # ========================================================
+
+        header_row = None
+
+
+        for i in range(
+            min(
+                30,
+                len(df0)
+            )
+        ):
+
+            row_values = [
+
+                str(x).strip()
+                if pd.notna(x)
+                else ""
+
+                for x in
+                df0.iloc[i].tolist()
+            ]
+
+
+            if (
+                "單據日期" in row_values
+                and "客戶編號" in row_values
+                and "貨品編號" in row_values
+                and "貨品名稱" in row_values
+            ):
+
+                header_row = i
                 break
-        if hdr_row is None:
-            hdr_row = 5
 
-        hdr = df0.iloc[hdr_row].tolist()
-        df = df0.iloc[hdr_row+1:].copy()
-        df.columns = hdr
+
+        if header_row is None:
+
+            st.error(
+                "❌ 找不到甲揚的欄位標題列。"
+            )
+
+            st.stop()
+
+
+        # ========================================================
+        # 4) Build dataframe from detected header
+        # ========================================================
+
+        header = (
+            df0.iloc[
+                header_row
+            ]
+            .tolist()
+        )
+
+
+        df = (
+            df0
+            .iloc[
+                header_row + 1:
+            ]
+            .copy()
+        )
+
+
+        df.columns = header
+
+
+        # ========================================================
+        # 5) Rename standard fields
+        # ========================================================
 
         rename = {
-            "單據日期": "Date",
-            "單據編號": "DocNo",
-            "客戶編號": "CustomerCode_ext",
-            "客戶名稱": "CustomerName",
-            "貨品編號": "ProductCode",
-            "貨品名稱": "ProductName",
-            "單位": "Unit",
-            "數量": "Quantity",
-            "單價": "UnitPrice",
-            "小計": "Subtotal",
-            "總計金額": "Total",
-            "附註": "Note"
+
+            "單據日期":
+                "Date",
+
+            "單據編號":
+                "DocNo",
+
+            "客戶編號":
+                "CustomerCode_ext",
+
+            "客戶名稱":
+                "CustomerName",
+
+            "客戶簡稱":
+                "CustomerName",
+
+            "貨品編號":
+                "ProductCode",
+
+            "貨品名稱":
+                "ProductName",
+
+            "單位":
+                "Unit",
+
+            "數量":
+                "Quantity",
+
+            "單價":
+                "UnitPrice",
+
+            "小計":
+                "Subtotal",
+
+            "總計金額":
+                "Total",
+
+            "附註":
+                "Note"
         }
-        df = df.rename(columns=rename)
 
-        df = df[~df["Date"].isna()].copy()
-        df["Quantity"] = pd.to_numeric(df["Quantity"], errors="coerce").fillna(0).astype(int)
-        df = df[df["Quantity"] != 0].copy()
 
-        def to_ymd(s):
-            s = "" if s is None else str(s).strip()
-            if not s:
+        df = df.rename(
+            columns=rename
+        )
+
+
+        # ========================================================
+        # 6) Validate required columns
+        # ========================================================
+
+        required_columns = [
+            "Date",
+            "CustomerCode_ext",
+            "CustomerName",
+            "ProductCode",
+            "ProductName",
+            "Quantity"
+        ]
+
+
+        missing_columns = [
+            col
+            for col in required_columns
+            if col not in df.columns
+        ]
+
+
+        if missing_columns:
+
+            st.error(
+                "❌ Missing required columns: "
+                + ", ".join(
+                    missing_columns
+                )
+            )
+
+            st.stop()
+
+
+        # ========================================================
+        # 7) Remove subtotal / total / invalid rows
+        # ========================================================
+
+        valid_rows = []
+
+
+        for _, row in df.iterrows():
+
+            date_value = row.get(
+                "Date"
+            )
+
+            doc_no = row.get(
+                "DocNo",
+                ""
+            )
+
+            customer_code = row.get(
+                "CustomerCode_ext",
+                ""
+            )
+
+            customer_name = row.get(
+                "CustomerName",
+                ""
+            )
+
+            product_code = row.get(
+                "ProductCode",
+                ""
+            )
+
+            product_name = row.get(
+                "ProductName",
+                ""
+            )
+
+            quantity = row.get(
+                "Quantity"
+            )
+
+
+            # ----------------------------------------------------
+            # Skip subtotal / total rows
+            # ----------------------------------------------------
+
+            if is_total_row(
+                date_value,
+                doc_no,
+                customer_code,
+                customer_name,
+                product_code,
+                product_name
+            ):
+                continue
+
+
+            # ----------------------------------------------------
+            # Date must exist
+            # ----------------------------------------------------
+
+            if pd.isna(date_value):
+                continue
+
+
+            # ----------------------------------------------------
+            # Customer must exist
+            # ----------------------------------------------------
+
+            customer_code_text = (
+                str(customer_code).strip()
+                if pd.notna(customer_code)
+                else ""
+            )
+
+            customer_name_text = (
+                str(customer_name).strip()
+                if pd.notna(customer_name)
+                else ""
+            )
+
+
+            if (
+                not customer_code_text
+                and not customer_name_text
+            ):
+                continue
+
+
+            # ----------------------------------------------------
+            # Product must exist
+            # ----------------------------------------------------
+
+            product_code_text = (
+                str(product_code).strip()
+                if pd.notna(product_code)
+                else ""
+            )
+
+            product_name_text = (
+                str(product_name).strip()
+                if pd.notna(product_name)
+                else ""
+            )
+
+
+            if not product_code_text:
+                continue
+
+
+            # ----------------------------------------------------
+            # Quantity must be numeric and non-zero
+            # ----------------------------------------------------
+
+            qty = pd.to_numeric(
+                quantity,
+                errors="coerce"
+            )
+
+
+            if pd.isna(qty):
+                continue
+
+
+            if qty == 0:
+                continue
+
+
+            valid_rows.append({
+
+                "Date":
+                    date_value,
+
+                "DocNo":
+                    str(doc_no).strip()
+                    if pd.notna(doc_no)
+                    else "",
+
+                "CustomerCode_ext":
+                    customer_code_text,
+
+                "CustomerName":
+                    customer_name_text,
+
+                "ProductCode":
+                    product_code_text,
+
+                "ProductName":
+                    product_name_text,
+
+                "Quantity":
+                    int(float(qty))
+            })
+
+
+        if not valid_rows:
+
+            st.error(
+                "❌ No valid transaction rows found."
+            )
+
+            st.stop()
+
+
+        df = pd.DataFrame(
+            valid_rows
+        )
+
+
+        # ========================================================
+        # 8) Date conversion
+        # ========================================================
+
+        def to_ymd(value):
+
+            if pd.isna(value):
                 return ""
-            try:
-                dt = pd.to_datetime(s, errors='coerce')
-                if pd.isna(dt):
+
+            if isinstance(
+                value,
+                pd.Timestamp
+            ):
+                return value.strftime(
+                    "%Y%m%d"
+                )
+
+            s = str(value).strip()
+
+
+            match = re.fullmatch(
+                r"(\d{2,4})[/-](\d{1,2})[/-](\d{1,2})",
+                s
+            )
+
+
+            if match:
+
+                year = int(
+                    match.group(1)
+                )
+
+                month = int(
+                    match.group(2)
+                )
+
+                day = int(
+                    match.group(3)
+                )
+
+
+                if year < 1911:
+                    year += 1911
+
+
+                try:
+
+                    return pd.Timestamp(
+                        year=year,
+                        month=month,
+                        day=day
+                    ).strftime(
+                        "%Y%m%d"
+                    )
+
+                except Exception:
                     return ""
-                return dt.strftime("%Y%m%d")
-            except:
-                return ""
-        df["Date"] = df["Date"].apply(to_ymd)
+
+
+            try:
+
+                dt = pd.to_datetime(
+                    s,
+                    errors="coerce"
+                )
+
+                if pd.notna(dt):
+
+                    return dt.strftime(
+                        "%Y%m%d"
+                    )
+
+            except Exception:
+                pass
+
+
+            return ""
+
+
+        df["Date"] = (
+            df["Date"]
+            .apply(
+                to_ymd
+            )
+        )
+
+
+        # Remove invalid dates
+        df = df[
+            df["Date"] != ""
+        ].copy()
+
+
+        # ========================================================
+        # 9) Return logic
+        # ========================================================
 
         def signed_qty(row):
-            q = int(row["Quantity"])
-            doc = str(row.get("DocNo", ""))
-            if "退" in doc:
-                return -abs(q)
-            return q
-        df["Quantity"] = df.apply(signed_qty, axis=1)
 
-        cust_map = read_excel_safe(map_bytes, sheet_name="Customer Mapping", dtype=str, header=0, engine=map_eng)
-        sku_map  = read_excel_safe(map_bytes, sheet_name="SKU Mapping",    dtype=str, header=0, engine=map_eng)
+            qty = int(
+                row["Quantity"]
+            )
 
-        cust_map.columns = cust_map.columns.map(str)
-        sku_map.columns  = sku_map.columns.map(str)
-        cust_map["ASI_CRM_Mapping_Cust_No__c"]   = cust_map["ASI_CRM_Mapping_Cust_No__c"].astype(str).str.replace(r"\.0$", "", regex=True)
-        sku_map["ASI_CRM_Mapping_Cust_Code__c"] = sku_map["ASI_CRM_Mapping_Cust_Code__c"].astype(str).str.replace(r"\.0$", "", regex=True)
+            doc = str(
+                row.get(
+                    "DocNo",
+                    ""
+                )
+            )
+
+
+            if any(
+                keyword in doc
+                for keyword in [
+                    "退",
+                    "銷退",
+                    "退貨",
+                    "退回"
+                ]
+            ):
+
+                return -abs(
+                    qty
+                )
+
+
+            return qty
+
+
+        df["Quantity"] = (
+            df.apply(
+                signed_qty,
+                axis=1
+            )
+        )
+
+
+        # ========================================================
+        # 10) Mapping files
+        # ========================================================
+
+        cust_map = read_excel_safe(
+            map_bytes,
+            sheet_name="Customer Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
+
+
+        sku_map = read_excel_safe(
+            map_bytes,
+            sheet_name="SKU Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
+
+
+        cust_map.columns = (
+            cust_map.columns
+            .map(
+                lambda x:
+                str(x).strip()
+            )
+        )
+
+        sku_map.columns = (
+            sku_map.columns
+            .map(
+                lambda x:
+                str(x).strip()
+            )
+        )
+
+
+        cust_map[
+            "ASI_CRM_Mapping_Cust_No__c"
+        ] = (
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+            .astype(str)
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+        )
+
+
+        sku_map[
+            "ASI_CRM_Mapping_Cust_Code__c"
+        ] = (
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+            .astype(str)
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+        )
+
 
         group_code = "30020177"
         group_name = "富為MM(甲揚)"
 
-        cust_f = cust_map[cust_map["ASI_CRM_Mapping_Cust_No__c"] == group_code].copy()
-        sku_f  = sku_map[ sku_map["ASI_CRM_Mapping_Cust_Code__c"] == group_code].copy()
 
-        def unique_only_map(dfm, key_col, val_col, normalize=lambda s: s):
-            tmp = dfm[[key_col, val_col]].dropna().copy()
-            tmp["key"] = tmp[key_col].astype(str).map(normalize)
-            tmp["val"] = tmp[val_col].astype(str).str.strip()
-            counts = tmp.groupby("key")["val"].nunique().reset_index(name="n")
-            uniq = set(counts[counts["n"] == 1]["key"])
-            tmp = tmp[tmp["key"].isin(uniq)].drop_duplicates(subset="key", keep="first")
-            return dict(zip(tmp["key"], tmp["val"]))
+        cust_f = cust_map[
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+            == group_code
+        ].copy()
 
-        norm_code = lambda s: str(s).strip().upper().replace(" ", "").replace(".0", "")
-        norm_sku  = lambda s: str(s).strip().upper()
 
-        m_cust_f = unique_only_map(cust_f,  "ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code)
-        m_cust_g = unique_only_map(cust_map,"ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code)
-        m_sku_f  = unique_only_map(sku_f,   "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku)
-        m_sku_g  = unique_only_map(sku_map, "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku)
+        sku_f = sku_map[
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+            == group_code
+        ].copy()
 
-        df["CustomerCode_norm"] = df["CustomerCode_ext"].map(norm_code)
-        df["Customer Code"] = df["CustomerCode_norm"].map(m_cust_f).fillna(
-                                df["CustomerCode_norm"].map(m_cust_g)
-                              ).fillna("")
 
-        df["ProductCode_norm"] = df["ProductCode"].map(norm_sku)
-        df["PRT Product Code"] = df["ProductCode_norm"].map(m_sku_f).fillna(
-                                   df["ProductCode_norm"].map(m_sku_g)
-                                 ).fillna("")
+        # ========================================================
+        # 11) Mapping dictionaries
+        # ========================================================
+
+        m_cust_f = unique_only_map(
+            cust_f,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code
+        )
+
+
+        m_cust_g = unique_only_map(
+            cust_map,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code
+        )
+
+
+        m_sku_f = unique_only_map(
+            sku_f,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku
+        )
+
+
+        m_sku_g = unique_only_map(
+            sku_map,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku
+        )
+
+
+        # ========================================================
+        # 12) Customer Mapping
+        # ========================================================
+
+        df[
+            "CustomerCode_norm"
+        ] = (
+            df[
+                "CustomerCode_ext"
+            ]
+            .map(
+                norm_code
+            )
+        )
+
+
+        df[
+            "Customer Code"
+        ] = (
+            df[
+                "CustomerCode_norm"
+            ]
+            .map(
+                m_cust_f
+            )
+            .fillna(
+                df[
+                    "CustomerCode_norm"
+                ]
+                .map(
+                    m_cust_g
+                )
+            )
+            .fillna("")
+        )
+
+
+        # ========================================================
+        # 13) SKU Mapping
+        # ========================================================
+
+        df[
+            "ProductCode_norm"
+        ] = (
+            df[
+                "ProductCode"
+            ]
+            .map(
+                norm_sku
+            )
+        )
+
+
+        df[
+            "PRT Product Code"
+        ] = (
+            df[
+                "ProductCode_norm"
+            ]
+            .map(
+                m_sku_f
+            )
+            .fillna(
+                df[
+                    "ProductCode_norm"
+                ]
+                .map(
+                    m_sku_g
+                )
+            )
+            .fillna("")
+        )
+
+
+        # ========================================================
+        # 14) Final output
+        # ========================================================
 
         final = pd.DataFrame({
-            "Type": "INV",
-            "Action": "U",
-            "GroupCode": group_code,
-            "GroupName": group_name,
-            "Customer Code": df["Customer Code"],
-            "Customer Name": df["CustomerName"],
-            "Date": df["Date"],
-            "PRT Product Code": df["PRT Product Code"],
-            "Product Code": df["ProductCode_norm"],
-            "Product Name": df["ProductName"],
-            "Number of Bottles": df["Quantity"].astype(int),
+
+            "Type":
+                "INV",
+
+            "Action":
+                "U",
+
+            "GroupCode":
+                group_code,
+
+            "GroupName":
+                group_name,
+
+            "Customer Code":
+                df[
+                    "Customer Code"
+                ],
+
+            "Customer Name":
+                df[
+                    "CustomerName"
+                ],
+
+            "Date":
+                df[
+                    "Date"
+                ],
+
+            "PRT Product Code":
+                df[
+                    "PRT Product Code"
+                ],
+
+            "Product Code":
+                df[
+                    "ProductCode_norm"
+                ],
+
+            "Product Name":
+                df[
+                    "ProductName"
+                ],
+
+            "Number of Bottles":
+                df[
+                    "Quantity"
+                ].astype(int)
         })
 
-        final = protect_unmapped_values(final)
-        final = final.groupby(
-            ["Type","Action","GroupCode","GroupName",
-             "Customer Code","Customer Name","Date",
-             "PRT Product Code","Product Code","Product Name"],
-            as_index=False,
-            dropna=False
-        )["Number of Bottles"].sum().sort_values(
-            ["Date","Product Code","Customer Name"]
-        ).reset_index(drop=True)
 
-        st.write("✅ Processed Data Preview (first 20 rows):")
-        show_mapping_preview(final, max_rows=20)
+        # ========================================================
+        # Preserve unmapped rows
+        # ========================================================
 
-        out_name = "30020177_富為MM(甲揚)_transformation.xlsx"
-        export_cols = ["Type","Action","GroupCode","GroupName",
-                       "Customer Code","Customer Name","Date",
-                       "PRT Product Code","Product Code","Product Name","Number of Bottles"]
-        final[export_cols].to_excel(out_name, index=False, header=False)
-        with open(out_name, "rb") as f:
-            st.download_button("📥 Download Processed File", f, file_name=out_name)
+        final = protect_unmapped_values(
+            final
+        )
 
+
+        # ========================================================
+        # 15) Aggregate
+        # ========================================================
+
+        final = (
+            final
+            .groupby(
+                [
+                    "Type",
+                    "Action",
+                    "GroupCode",
+                    "GroupName",
+                    "Customer Code",
+                    "Customer Name",
+                    "Date",
+                    "PRT Product Code",
+                    "Product Code",
+                    "Product Name"
+                ],
+                as_index=False,
+                dropna=False
+            )[
+                "Number of Bottles"
+            ]
+            .sum()
+            .sort_values(
+                [
+                    "Date",
+                    "Product Code",
+                    "Customer Name"
+                ]
+            )
+            .reset_index(
+                drop=True
+            )
+        )
+
+
+        # ========================================================
+        # 16) Preview
+        # ========================================================
+
+        st.write(
+            "✅ Processed Data Preview (first 20 rows):"
+        )
+
+        show_mapping_preview(
+            final,
+            max_rows=20
+        )
+
+
+        # ========================================================
+        # 17) Export
+        # ========================================================
+
+        export_cols = [
+            "Type",
+            "Action",
+            "GroupCode",
+            "GroupName",
+            "Customer Code",
+            "Customer Name",
+            "Date",
+            "PRT Product Code",
+            "Product Code",
+            "Product Name",
+            "Number of Bottles"
+        ]
+
+
+        out_name = (
+            "30020177_富為MM(甲揚)_transformation.xlsx"
+        )
+
+
+        final[
+            export_cols
+        ].to_excel(
+            out_name,
+            index=False,
+            header=False
+        )
+
+
+        with open(
+            out_name,
+            "rb"
+        ) as f:
+
+            st.download_button(
+                "📥 Download Processed File",
+                f,
+                file_name=out_name
+            )
 elif transformation_choice == "30030010 信禕":
 
     raw_data_file = st.file_uploader("Upload Raw Sales Data (.xls/.xlsx)", type=["xls", "xlsx"], key="xinyi_raw")
