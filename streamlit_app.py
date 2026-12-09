@@ -6695,78 +6695,107 @@ elif transformation_choice == "30020076 酒國英豪":
                 )
 
                # ----------------------------------------------------
-                # ----------------------------------------------------
-                # ----------------------------------------------------
+               # ----------------------------------------------------
                 # Product header
+                #
                 # Supports:
-                # 1. 貨品編號:B07002-004 貨品名稱:格蘭利威13年
-                # 2. 貨品編號:B07002-004貨品名稱:格蘭利威13年
-                # 3. 貨品編號:B07002-004 格蘭利威13年
+                #
+                # 貨品編號:B05001-055 禮炮王者之鎖1.08L
+                # 貨品編號:B05001-055禮炮王者之鎖1.08L
+                # 貨品編號:B05001-055 貨品名稱:禮炮王者之鎖1.08L
+                # 貨品編號:B05001-055貨品名稱:禮炮王者之鎖1.08L
+                #
+                # ProductCode format:
+                # Letter + 5 digits + "-" + 3 digits
+                # Example: B05001-055
                 # ----------------------------------------------------
                 
                 if c0.startswith("貨品編號:") or c0.startswith("貨品編號："):
                 
-                    product_code_match = re.search(
-                        r"貨品編號\s*[:：]\s*([A-Za-z0-9\-_]+?)(?=\s*貨品名稱\s*[:：]|$)",
+                    # Remove "貨品編號:"
+                    temp = re.sub(
+                        r"^貨品編號\s*[:：]\s*",
+                        "",
                         c0
-                    )
-                
-                    product_name_match = re.search(
-                        r"貨品名稱\s*[:：]\s*(.+)$",
-                        c0
-                    )
+                    ).strip()
                 
                     # ------------------------------------------------
-                    # Format A:
-                    # 貨品編號:XXX貨品名稱:YYY
+                    # Extract Product Code by its numeric pattern
+                    # Example:
+                    # B05001-055禮炮王者之鎖1.08L
+                    #
+                    # Code = B05001-055
+                    # Remaining = 禮炮王者之鎖1.08L
                     # ------------------------------------------------
-                    if product_code_match and product_name_match:
+                
+                    code_match = re.match(
+                        r"^([A-Za-z]\d{5}-\d{3})",
+                        temp
+                    )
+                
+                    if code_match:
                 
                         current_prod_code = (
-                            product_code_match
+                            code_match
                             .group(1)
                             .strip()
                             .upper()
                         )
                 
+                        # Everything after ProductCode
                         current_prod_name = (
-                            product_name_match
-                            .group(1)
+                            temp[
+                                code_match.end():
+                            ]
                             .strip()
                         )
                 
-                    # ------------------------------------------------
-                    # Format B fallback:
-                    # 貨品編號:XXX YYY
-                    # ------------------------------------------------
-                    else:
-                
-                        temp = re.sub(
-                            r"^貨品編號\s*[:：]\s*",
+                        # Remove optional "貨品名稱:"
+                        current_prod_name = re.sub(
+                            r"^貨品名稱\s*[:：]\s*",
                             "",
-                            c0
+                            current_prod_name
                         ).strip()
                 
-                        parts = temp.split(
-                            maxsplit=1
+                    else:
+                
+                        # ------------------------------------------------
+                        # Fallback:
+                        # if code format is different from expected
+                        # ------------------------------------------------
+                
+                        fallback = re.match(
+                            r"^([A-Za-z0-9\-_]+)\s*(.*)$",
+                            temp
                         )
                 
-                        current_prod_code = (
-                            parts[0]
-                            .strip()
-                            .upper()
-                            if parts
-                            else ""
-                        )
+                        if fallback:
                 
-                        current_prod_name = (
-                            parts[1].strip()
-                            if len(parts) > 1
-                            else ""
-                        )
+                            current_prod_code = (
+                                fallback
+                                .group(1)
+                                .strip()
+                                .upper()
+                            )
+                
+                            current_prod_name = (
+                                fallback
+                                .group(2)
+                                .strip()
+                            )
+                
+                            current_prod_name = re.sub(
+                                r"^貨品名稱\s*[:：]\s*",
+                                "",
+                                current_prod_name
+                            ).strip()
+                
+                        else:
+                
+                            current_prod_code = ""
+                            current_prod_name = ""
                 
                     continue
-
 
                 # ----------------------------------------------------
                 # Detail header
