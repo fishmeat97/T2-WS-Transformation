@@ -9164,7 +9164,7 @@ elif transformation_choice == "30010225 連大立":
 
                 except Exception:
 
-                    alt_engine = (
+                    alt = (
                         "openpyxl"
                         if engine == "xlrd"
                         else "xlrd"
@@ -9174,7 +9174,7 @@ elif transformation_choice == "30010225 連大立":
                         BytesIO(buf_bytes),
                         sheet_name=sheet_name,
                         header=header,
-                        engine=alt_engine,
+                        engine=alt,
                         **kwargs
                     )
 
@@ -9201,7 +9201,7 @@ elif transformation_choice == "30010225 連大立":
 
                 except Exception:
 
-                    alt_engine = (
+                    alt = (
                         "openpyxl"
                         if engine == "xlrd"
                         else "xlrd"
@@ -9209,7 +9209,7 @@ elif transformation_choice == "30010225 連大立":
 
                     return pd.ExcelFile(
                         BytesIO(buf_bytes),
-                        engine=alt_engine
+                        engine=alt
                     )
 
 
@@ -9225,6 +9225,7 @@ elif transformation_choice == "30010225 連大立":
             mapping_file
         )
 
+
         raw_bytes, _ = to_buffer(
             raw_data_file
         )
@@ -9238,7 +9239,7 @@ elif transformation_choice == "30010225 連大立":
         # 2) Find Raw Sheet
         #
         # Prefer sheet "4"
-        # Otherwise use first sheet
+        # If no "4", use first sheet
         # ========================================================
 
         xls = excel_file_safe(
@@ -9276,32 +9277,72 @@ elif transformation_choice == "30010225 連大立":
         # ========================================================
         # 3) Parse Report End Date
         #
-        # Example:
-        # 115/10/01 - 115/10/31
+        # Examples:
         #
-        # Use:
-        # 20261031
+        # 15/11/01 - 15/11/30
+        # -> 民國 115/11/30
+        # -> 20261130
+        #
+        # 115/11/01 - 115/11/30
+        # -> 20261130
         # ========================================================
 
-          def parse_end_date_from_banner(df):
+        def parse_end_date_from_banner(df):
 
             date_pattern = (
-                r"(\d{2,3})/(\d{2})/(\d{2})"
+                r"(\d{2,3})/(\d{1,2})/(\d{1,2})"
                 r"\s*-\s*"
-                r"(\d{2,3})/(\d{2})/(\d{2})"
+                r"(\d{2,3})/(\d{1,2})/(\d{1,2})"
             )
 
-            def convert_roc_year(year_text):
 
-                yy = int(year_text)
+            def convert_roc_year(
+                year_text
+            ):
 
-                # 115 -> 2026
+                year_text = (
+                    str(year_text)
+                    .strip()
+                )
+
+
+                if not year_text.isdigit():
+                    return None
+
+
+                yy = int(
+                    year_text
+                )
+
+
+                # -----------------------------------------------
+                # 115 -> ROC 115 -> 2026
+                # -----------------------------------------------
+
                 if len(year_text) == 3:
-                    return yy + 1911
 
-                # 15 -> 115 -> 2026
+                    return (
+                        yy + 1911
+                    )
+
+
+                # -----------------------------------------------
+                # 15 -> ROC 115 -> 2026
+                #
+                # 14 -> ROC 114 -> 2025
+                # 13 -> ROC 113 -> 2024
+                # -----------------------------------------------
+
                 if len(year_text) == 2:
-                    return yy + 100 + 1911
+
+                    roc_year = (
+                        yy + 100
+                    )
+
+                    return (
+                        roc_year + 1911
+                    )
+
 
                 return None
 
@@ -9310,20 +9351,40 @@ elif transformation_choice == "30010225 連大立":
             # Search first 15 rows / first 6 columns
             # ====================================================
 
-            for r in range(min(15, len(df))):
+            for r in range(
+                min(
+                    15,
+                    len(df)
+                )
+            ):
 
-                for c in range(min(6, df.shape[1])):
+                # ------------------------------------------------
+                # Search individual cells
+                # ------------------------------------------------
+
+                for c in range(
+                    min(
+                        6,
+                        df.shape[1]
+                    )
+                ):
 
                     txt = (
-                        str(df.iat[r, c]).strip()
-                        if pd.notna(df.iat[r, c])
+                        str(
+                            df.iat[r, c]
+                        ).strip()
+                        if pd.notna(
+                            df.iat[r, c]
+                        )
                         else ""
                     )
+
 
                     m = re.search(
                         date_pattern,
                         txt
                     )
+
 
                     if m:
 
@@ -9332,81 +9393,37 @@ elif transformation_choice == "30010225 連大立":
                         mm2 = m.group(5)
                         dd2 = m.group(6)
 
-                        year = convert_roc_year(
-                            y2
+
+                        year = (
+                            convert_roc_year(
+                                y2
+                            )
                         )
+
 
                         if year is None:
                             continue
 
-                        return (
-                            f"{year:04d}"
-                            f"{int(mm2):02d}"
-                            f"{int(dd2):02d}"
-                        )
 
+                        try:
 
-                # =================================================
-                # Some reports split date text across column A / B
-                # =================================================
+                            return (
+                                f"{year:04d}"
+                                f"{int(mm2):02d}"
+                                f"{int(dd2):02d}"
+                            )
 
-                t0 = (
-                    str(df.iat[r, 0]).strip()
-                    if (
-                        df.shape[1] > 0
-                        and pd.notna(df.iat[r, 0])
-                    )
-                    else ""
-                )
+                        except Exception:
 
-                t1 = (
-                    str(df.iat[r, 1]).strip()
-                    if (
-                        df.shape[1] > 1
-                        and pd.notna(df.iat[r, 1])
-                    )
-                    else ""
-                )
+                            continue
 
-                joined = (
-                    f"{t0} {t1}"
-                    .strip()
-                )
-
-                m = re.search(
-                    date_pattern,
-                    joined
-                )
-
-                if m:
-
-                    y2 = m.group(4)
-                    mm2 = m.group(5)
-                    dd2 = m.group(6)
-
-                    year = convert_roc_year(
-                        y2
-                    )
-
-                    if year is None:
-                        continue
-
-                    return (
-                        f"{year:04d}"
-                        f"{int(mm2):02d}"
-                        f"{int(dd2):02d}"
-                    )
-
-
-            return ""
-
-
-        date_end = parse_end_date_from_banner(
-            df0
-        )
 
                 # ------------------------------------------------
-                # Some reports split the date across col A / B
+                # Some files split date between col A / B
+                #
+                # Example:
+                # A = 日期 :
+                # B = 15/11/01 - 15/11/30
                 # ------------------------------------------------
 
                 t0 = (
@@ -9455,27 +9472,29 @@ elif transformation_choice == "30010225 連大立":
                     mm2 = m.group(5)
                     dd2 = m.group(6)
 
-                    yy = int(y2)
 
-
-                    if len(y2) == 3:
-
-                        year = (
-                            yy + 1911
+                    year = (
+                        convert_roc_year(
+                            y2
                         )
-
-                    else:
-
-                        year = (
-                            2000 + yy
-                        )
-
-
-                    return (
-                        f"{year:04d}"
-                        f"{int(mm2):02d}"
-                        f"{int(dd2):02d}"
                     )
+
+
+                    if year is None:
+                        continue
+
+
+                    try:
+
+                        return (
+                            f"{year:04d}"
+                            f"{int(mm2):02d}"
+                            f"{int(dd2):02d}"
+                        )
+
+                    except Exception:
+
+                        continue
 
 
             return ""
@@ -9491,20 +9510,27 @@ elif transformation_choice == "30010225 連大立":
         if not date_end:
 
             st.warning(
-                "⚠️ Could not detect report end date."
+                "⚠️ Could not detect report date."
             )
 
 
         # ========================================================
         # 4) Quantity Parser
         #
-        # Example:
+        # Raw example:
         #
-        # 0/ 6  -> 6 bottles
-        # 1/12  -> 12 bottles
+        # 0/   6
+        #
+        # -> 6 bottles
+        #
+        # 0/   1
+        #
+        # -> 1 bottle
         # ========================================================
 
-        def parse_pair_to_bottles(value):
+        def parse_pair_to_bottles(
+            value
+        ):
 
             if pd.isna(value):
                 return 0
@@ -9513,8 +9539,14 @@ elif transformation_choice == "30010225 連大立":
             s = (
                 str(value)
                 .strip()
-                .replace("\u3000", " ")
-                .replace("\xa0", " ")
+                .replace(
+                    "\u3000",
+                    " "
+                )
+                .replace(
+                    "\xa0",
+                    " "
+                )
             )
 
 
@@ -9553,9 +9585,9 @@ elif transformation_choice == "30010225 連大立":
             len(df0)
         ):
 
-            # ----------------------------------------------------
+            # ====================================================
             # Read first 11 columns safely
-            # ----------------------------------------------------
+            # ====================================================
 
             cells = []
 
@@ -9586,33 +9618,29 @@ elif transformation_choice == "30010225 連大立":
                 )
 
 
-            (
-                c0,
-                c1,
-                c2,
-                c3,
-                c4,
-                c5,
-                c6,
-                c7,
-                c8,
-                c9,
-                c10
-            ) = cells
+            c0 = cells[0]
+            c1 = cells[1]
+            c2 = cells[2]
+            c3 = cells[3]
+            c4 = cells[4]
+            c5 = cells[5]
+            c6 = cells[6]
+            c7 = cells[7]
+            c8 = cells[8]
+            c9 = cells[9]
+            c10 = cells[10]
 
 
             # ====================================================
-            # Skip Subtotal / Total Rows
+            # 5A) Skip Subtotal / Total
             #
-            # Important:
-            #
-            # Raw file may look like:
+            # Example:
             #
             # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
             #
-            # so "小" and "計" may be in separate columns.
+            # 小 and 計 may be in separate columns.
             #
-            # Join entire row first:
+            # Join everything:
             #
             # 商品小計客戶數:30/8
             # ====================================================
@@ -9624,9 +9652,18 @@ elif transformation_choice == "30010225 連大立":
 
             row_text = (
                 row_text
-                .replace(" ", "")
-                .replace("\u3000", "")
-                .replace("\xa0", "")
+                .replace(
+                    " ",
+                    ""
+                )
+                .replace(
+                    "\u3000",
+                    ""
+                )
+                .replace(
+                    "\xa0",
+                    ""
+                )
                 .upper()
             )
 
@@ -9644,14 +9681,19 @@ elif transformation_choice == "30010225 連大立":
 
 
             # ====================================================
-            # Product Header
+            # 5B) Product Header
             #
             # Example:
             #
-            # 1120042 | 12Y CHIVAS REGAL | 保-0.7L | ...
+            # 1120042
+            # 12Y CHIVAS REGAL
+            # 保-0.7L
             #
-            # c0 = Product Code
-            # c1 = Product Name
+            # IMPORTANT:
+            #
+            # Product row may ALSO contain the first customer.
+            #
+            # Therefore DO NOT "continue" here.
             # ====================================================
 
             if (
@@ -9670,18 +9712,16 @@ elif transformation_choice == "30010225 連大立":
                     c1.strip()
                 )
 
-                # Product row may ALSO contain customer transaction
-                # so DO NOT continue here.
 
             # ====================================================
-            # Customer Transaction
+            # 5C) Customer Transaction
             #
-            # According to current layout:
+            # Current structure:
             #
-            # c7  = Customer Code
-            # c8  = Customer Name
-            # c9  = Sales Quantity
-            # c10 = Return Quantity
+            # c7  -> Customer Code
+            # c8  -> Customer Name
+            # c9  -> Sales Quantity
+            # c10 -> Return Quantity
             #
             # Example:
             #
@@ -9698,7 +9738,7 @@ elif transformation_choice == "30010225 連大立":
             ):
 
                 # -----------------------------------------------
-                # Need current product context
+                # Must already have a product
                 # -----------------------------------------------
 
                 if not current_prod_code:
@@ -9710,10 +9750,13 @@ elif transformation_choice == "30010225 連大立":
                 # -----------------------------------------------
 
                 sales_bottles = (
+
                     parse_pair_to_bottles(
                         c9
                     )
+
                     if "/" in c9
+
                     else 0
                 )
 
@@ -9723,16 +9766,19 @@ elif transformation_choice == "30010225 連大立":
                 # -----------------------------------------------
 
                 returns_bottles = (
+
                     parse_pair_to_bottles(
                         c10
                     )
+
                     if "/" in c10
+
                     else 0
                 )
 
 
                 # -----------------------------------------------
-                # Net Quantity
+                # Net
                 # -----------------------------------------------
 
                 net = (
@@ -9768,7 +9814,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 6) Raw Parsed Data
+        # 6) Parsed Raw Data
         # ========================================================
 
         raw_df = pd.DataFrame(
@@ -9786,7 +9832,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # Optional Parsed Preview
+        # Raw Preview
         # ========================================================
 
         with st.expander(
@@ -9794,12 +9840,17 @@ elif transformation_choice == "30010225 連大立":
         ):
 
             st.write(
-                f"Parsed rows: {len(raw_df):,}"
+                f"Detected Date: {date_end}"
+            )
+
+            st.write(
+                f"Parsed Rows: {len(raw_df):,}"
             )
 
             st.dataframe(
                 raw_df,
-                use_container_width=True
+                use_container_width=True,
+                hide_index=True
             )
 
 
@@ -9844,7 +9895,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # Group
+        # 8) Group Info
         # ========================================================
 
         group_code = "30010225"
@@ -9852,7 +9903,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 8) Normalize Mapping Group Codes
+        # 9) Normalize Mapping Group Codes
         # ========================================================
 
         cust_map[
@@ -9896,7 +9947,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 9) Filter Mapping to 連大立
+        # 10) Filter Mapping to 連大立
         # ========================================================
 
         cust_f = cust_map[
@@ -9920,9 +9971,9 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 10) Unique Mapping Helper
+        # 11) Mapping Helper
         #
-        # Only use mapping keys that point to one unique value.
+        # Only keep mappings where one key maps to one value.
         # ========================================================
 
         def unique_only_map(
@@ -9945,7 +9996,9 @@ elif transformation_choice == "30010225 連大立":
 
 
             tmp["key"] = (
-                tmp[key_col]
+                tmp[
+                    key_col
+                ]
                 .astype(str)
                 .map(
                     normalize
@@ -9954,25 +10007,31 @@ elif transformation_choice == "30010225 連大立":
 
 
             tmp["val"] = (
-                tmp[val_col]
+                tmp[
+                    val_col
+                ]
                 .astype(str)
                 .str.strip()
             )
 
 
             counts = (
+
                 tmp
+
                 .groupby(
                     "key"
                 )["val"]
+
                 .nunique()
+
                 .reset_index(
                     name="n"
                 )
             )
 
 
-            unique_keys = set(
+            uniq = set(
 
                 counts[
                     counts["n"] == 1
@@ -9982,10 +10041,11 @@ elif transformation_choice == "30010225 連大立":
 
 
             tmp = (
+
                 tmp[
                     tmp["key"]
                     .isin(
-                        unique_keys
+                        uniq
                     )
                 ]
 
@@ -10005,21 +10065,31 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 11) Normalize Raw Codes
+        # 12) Normalization
         # ========================================================
 
-        def norm_code(value):
+        def norm_code(
+            value
+        ):
 
             return (
                 str(value)
                 .strip()
                 .upper()
-                .replace(" ", "")
-                .replace(".0", "")
+                .replace(
+                    " ",
+                    ""
+                )
+                .replace(
+                    ".0",
+                    ""
+                )
             )
 
 
-        def norm_sku(value):
+        def norm_sku(
+            value
+        ):
 
             return (
                 str(value)
@@ -10029,10 +10099,10 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 12) Build Mapping Dictionaries
+        # 13) Build Mapping Dictionaries
         #
-        # Prefer 連大立-specific mapping.
-        # Fall back to globally unique mapping.
+        # Prefer 30010225-specific mapping
+        # then fallback to global unique mapping
         # ========================================================
 
         m_cust_f = unique_only_map(
@@ -10068,7 +10138,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 13) Customer Mapping
+        # 14) Customer Mapping
         # ========================================================
 
         df1 = raw_df.copy()
@@ -10116,7 +10186,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 14) SKU Mapping
+        # 15) SKU Mapping
         # ========================================================
 
         df1[
@@ -10161,7 +10231,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 15) Build Final Output
+        # 16) Final Output
         # ========================================================
 
         final = pd.DataFrame({
@@ -10216,7 +10286,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 16) Preserve Unmapped Records
+        # 17) Protect Unmapped
         # ========================================================
 
         final = protect_unmapped_values(
@@ -10225,14 +10295,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 17) Aggregate
-        #
-        # Same:
-        # Customer
-        # Product
-        # Date
-        #
-        # -> sum bottles
+        # 18) Aggregate
         # ========================================================
 
         final = (
@@ -10279,7 +10342,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 18) Preview
+        # 19) Preview
         # ========================================================
 
         st.write(
@@ -10294,25 +10357,14 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # Summary
+        # 20) Summary
         # ========================================================
 
         with st.expander(
-            "🔎 Transformation Summary"
+            "🔎 Parse & Mapping Summary"
         ):
 
-            st.write(
-                f"Raw parsed rows: "
-                f"{len(raw_df):,}"
-            )
-
-            st.write(
-                f"Final rows: "
-                f"{len(final):,}"
-            )
-
-
-            unmapped_customer = (
+            unmapped_cust = (
 
                 final[
                     "Customer Code"
@@ -10349,18 +10401,28 @@ elif transformation_choice == "30010225 連大立":
 
 
             st.write(
-                f"Unmapped Customers: "
-                f"{int(unmapped_customer):,}"
+                f"Detected Date: {date_end}"
             )
 
             st.write(
-                f"Unmapped SKUs: "
-                f"{int(unmapped_sku):,}"
+                f"Raw Parsed Rows: {len(raw_df):,}"
+            )
+
+            st.write(
+                f"Final Rows: {len(final):,}"
+            )
+
+            st.write(
+                f"Unmapped Customers: {int(unmapped_cust):,}"
+            )
+
+            st.write(
+                f"Unmapped SKUs: {int(unmapped_sku):,}"
             )
 
 
         # ========================================================
-        # 19) Export
+        # 21) Export
         # ========================================================
 
         export_cols = [
@@ -10394,7 +10456,6 @@ elif transformation_choice == "30010225 連大立":
             index=False,
 
             header=False
-
         )
 
 
@@ -10404,13 +10465,9 @@ elif transformation_choice == "30010225 連大立":
         ) as f:
 
             st.download_button(
-
                 "📥 Download Processed File",
-
                 f,
-
                 file_name=out_name
-
             )
 
 elif transformation_choice == "30020023 松勇ON":
