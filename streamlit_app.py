@@ -9181,39 +9181,105 @@ elif transformation_choice == "30010225 連大立":
         current_prod_code = ""
         current_prod_name = ""
 
-        for r in range(len(df0)):
-            c0  = str(df0.iat[r, 0]).strip()  if pd.notna(df0.iat[r, 0]) else ""
-            c1  = str(df0.iat[r, 1]).strip()  if pd.notna(df0.iat[r, 1]) else ""
-            c2  = str(df0.iat[r, 2]).strip()  if pd.notna(df0.iat[r, 2]) else ""
-            c7  = str(df0.iat[r, 7]).strip()  if pd.notna(df0.iat[r, 7]) else ""
-            c8  = str(df0.iat[r, 8]).strip()  if pd.notna(df0.iat[r, 8]) else ""
-            c9  = str(df0.iat[r, 9]).strip()  if pd.notna(df0.iat[r, 9]) else ""
-            c10 = str(df0.iat[r,10]).strip()  if pd.notna(df0.iat[r,10]) else ""
+       for r in range(len(df0)):
 
+            c0  = str(df0.iat[r, 0]).strip()  if df0.shape[1] > 0  and pd.notna(df0.iat[r, 0])  else ""
+            c1  = str(df0.iat[r, 1]).strip()  if df0.shape[1] > 1  and pd.notna(df0.iat[r, 1])  else ""
+            c2  = str(df0.iat[r, 2]).strip()  if df0.shape[1] > 2  and pd.notna(df0.iat[r, 2])  else ""
+            c3  = str(df0.iat[r, 3]).strip()  if df0.shape[1] > 3  and pd.notna(df0.iat[r, 3])  else ""
+            c4  = str(df0.iat[r, 4]).strip()  if df0.shape[1] > 4  and pd.notna(df0.iat[r, 4])  else ""
+            c5  = str(df0.iat[r, 5]).strip()  if df0.shape[1] > 5  and pd.notna(df0.iat[r, 5])  else ""
+            c6  = str(df0.iat[r, 6]).strip()  if df0.shape[1] > 6  and pd.notna(df0.iat[r, 6])  else ""
+            c7  = str(df0.iat[r, 7]).strip()  if df0.shape[1] > 7  and pd.notna(df0.iat[r, 7])  else ""
+            c8  = str(df0.iat[r, 8]).strip()  if df0.shape[1] > 8  and pd.notna(df0.iat[r, 8])  else ""
+            c9  = str(df0.iat[r, 9]).strip()  if df0.shape[1] > 9  and pd.notna(df0.iat[r, 9])  else ""
+            c10 = str(df0.iat[r,10]).strip() if df0.shape[1] > 10 and pd.notna(df0.iat[r,10]) else ""
+        
+        
+            # --------------------------------------------------------
+            # Skip subtotal / total rows
+            # --------------------------------------------------------
+        
+            row_text = "".join([
+                c0, c1, c2, c3, c4,
+                c5, c6, c7, c8, c9, c10
+            ])
+        
+            row_text = (
+                row_text
+                .replace(" ", "")
+                .replace("\u3000", "")
+                .replace("\xa0", "")
+            )
+        
+            if (
+                "小計" in row_text
+                or "合計" in row_text
+                or "總計" in row_text
+            ):
+                continue
+        
+        
+            # --------------------------------------------------------
+            # Product header
+            # --------------------------------------------------------
+        
             if re.match(r'^\d{6,}$', c0) and c1 and c2:
+        
                 current_prod_code = c0
                 current_prod_name = c1
+        
                 continue
-
+        
+        
+            # --------------------------------------------------------
+            # Customer transaction row
+            # --------------------------------------------------------
+        
             if c7 and c8 and ("/" in c9 or "/" in c10):
-                sales_bottles   = parse_pair_to_bottles(c9) if "/" in c9 else 0
-                returns_bottles = parse_pair_to_bottles(c10) if "/" in c10 else 0
-                net = sales_bottles - returns_bottles
+        
+                sales_bottles = (
+                    parse_pair_to_bottles(c9)
+                    if "/" in c9
+                    else 0
+                )
+        
+                returns_bottles = (
+                    parse_pair_to_bottles(c10)
+                    if "/" in c10
+                    else 0
+                )
+        
+                net = (
+                    sales_bottles
+                    - returns_bottles
+                )
+        
+        
                 if net == 0:
                     continue
+        
+        
                 records.append({
-                    "CustomerCode_ext": c7,
-                    "CustomerName": c8,
-                    "Date": date_end,
-                    "ProductCode": current_prod_code,
-                    "ProductName": current_prod_name,
-                    "Quantity": int(net)
+        
+                    "CustomerCode_ext":
+                        c7,
+        
+                    "CustomerName":
+                        c8,
+        
+                    "Date":
+                        date_end,
+        
+                    "ProductCode":
+                        current_prod_code,
+        
+                    "ProductName":
+                        current_prod_name,
+        
+                    "Quantity":
+                        int(net)
                 })
-
-        raw_df = pd.DataFrame(records)
-        if raw_df.empty:
-            st.error("No transactional rows parsed from the raw file.")
-            st.stop()
 
         cust_map = read_excel_safe(map_bytes, sheet_name="Customer Mapping", dtype=str, header=0, engine=map_eng)
         sku_map  = read_excel_safe(map_bytes, sheet_name="SKU Mapping",    dtype=str, header=0, engine=map_eng)
