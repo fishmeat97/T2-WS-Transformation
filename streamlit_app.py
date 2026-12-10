@@ -9084,206 +9084,462 @@ elif transformation_choice == "30030106 明輝":
 
 elif transformation_choice == "30010225 連大立":
 
-    # ---- Uploaders (allow .xls / .xlsx) ----
-    raw_data_file = st.file_uploader("Upload Raw Sales Data (.xls/.xlsx)", type=["xls", "xlsx"], key="liandali_raw")
-    mapping_file  = st.file_uploader("Upload Mapping File (.xls/.xlsx)",  type=["xls", "xlsx"], key="liandali_map")
+    import re
+    import pandas as pd
+    import streamlit as st
+    from io import BytesIO
+
+
+    # ============================================================
+    # Uploaders
+    # ============================================================
+
+    raw_data_file = st.file_uploader(
+        "Upload Raw Sales Data (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="liandali_raw"
+    )
+
+    mapping_file = st.file_uploader(
+        "Upload Mapping File (.xls/.xlsx)",
+        type=["xls", "xlsx"],
+        key="liandali_map"
+    )
+
 
     if raw_data_file is not None and mapping_file is not None:
-        # -------- Engine helpers --------
+
+        # ========================================================
+        # 0) Excel Helpers
+        # ========================================================
+
         def pick_engine(uploaded):
+
             name = (uploaded.name or "").lower()
+
             if name.endswith(".xlsx") or ".xlsx" in name:
                 return "openpyxl"
+
             if name.endswith(".xls"):
                 return "xlrd"
+
             return None
 
+
         def to_buffer(uploaded_file):
+
             data = uploaded_file.read()
-            from io import BytesIO
+
             return data, BytesIO(data)
 
-        def read_excel_safe(buf_bytes, sheet_name=0, header=None, engine=None, **kwargs):
-            from io import BytesIO
+
+        def read_excel_safe(
+            buf_bytes,
+            sheet_name=0,
+            header=None,
+            engine=None,
+            **kwargs
+        ):
+
             try:
-                return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=engine, **kwargs)
-            except Exception:
-                try:
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, **kwargs)
-                except Exception:
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.read_excel(BytesIO(buf_bytes), sheet_name=sheet_name, header=header, engine=alt, **kwargs)
 
-        def excel_file_safe(buf_bytes, engine=None):
-            from io import BytesIO
+                return pd.read_excel(
+                    BytesIO(buf_bytes),
+                    sheet_name=sheet_name,
+                    header=header,
+                    engine=engine,
+                    **kwargs
+                )
+
+            except Exception:
+
+                try:
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        **kwargs
+                    )
+
+                except Exception:
+
+                    alt_engine = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
+
+                    return pd.read_excel(
+                        BytesIO(buf_bytes),
+                        sheet_name=sheet_name,
+                        header=header,
+                        engine=alt_engine,
+                        **kwargs
+                    )
+
+
+        def excel_file_safe(
+            buf_bytes,
+            engine=None
+        ):
+
             try:
-                return pd.ExcelFile(BytesIO(buf_bytes), engine=engine)
+
+                return pd.ExcelFile(
+                    BytesIO(buf_bytes),
+                    engine=engine
+                )
+
             except Exception:
+
                 try:
-                    return pd.ExcelFile(BytesIO(buf_bytes))
+
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes)
+                    )
+
                 except Exception:
-                    alt = "openpyxl" if engine == "xlrd" else "xlrd"
-                    return pd.ExcelFile(BytesIO(buf_bytes), engine=alt)
 
-        raw_eng = pick_engine(raw_data_file)
-        map_eng = pick_engine(mapping_file)
-        raw_bytes, _ = to_buffer(raw_data_file)
-        map_bytes, _  = to_buffer(mapping_file)
+                    alt_engine = (
+                        "openpyxl"
+                        if engine == "xlrd"
+                        else "xlrd"
+                    )
 
-        xls = excel_file_safe(raw_bytes, engine=raw_eng)
+                    return pd.ExcelFile(
+                        BytesIO(buf_bytes),
+                        engine=alt_engine
+                    )
+
+
+        # ========================================================
+        # 1) Load Files
+        # ========================================================
+
+        raw_eng = pick_engine(
+            raw_data_file
+        )
+
+        map_eng = pick_engine(
+            mapping_file
+        )
+
+        raw_bytes, _ = to_buffer(
+            raw_data_file
+        )
+
+        map_bytes, _ = to_buffer(
+            mapping_file
+        )
+
+
+        # ========================================================
+        # 2) Find Raw Sheet
+        #
+        # Prefer sheet "4"
+        # Otherwise use first sheet
+        # ========================================================
+
+        xls = excel_file_safe(
+            raw_bytes,
+            engine=raw_eng
+        )
+
+
         sheet_name = None
+
+
         for sn in xls.sheet_names:
+
             if str(sn).strip() == "4":
+
                 sheet_name = sn
                 break
-        if sheet_name is None:
-            sheet_name = xls.sheet_names[0]
 
-        df0 = read_excel_safe(raw_bytes, sheet_name=sheet_name, header=None, engine=raw_eng)
+
+        if sheet_name is None:
+
+            sheet_name = (
+                xls.sheet_names[0]
+            )
+
+
+        df0 = read_excel_safe(
+            raw_bytes,
+            sheet_name=sheet_name,
+            header=None,
+            engine=raw_eng
+        )
+
+
+        # ========================================================
+        # 3) Parse Report End Date
+        #
+        # Example:
+        # 115/10/01 - 115/10/31
+        #
+        # Use:
+        # 20261031
+        # ========================================================
 
         def parse_end_date_from_banner(df):
-            for r in range(min(15, len(df))):
-                for c in range(min(6, df.shape[1])):
-                    txt = str(df.iat[r, c]).strip() if pd.notna(df.iat[r, c]) else ""
-                    m = re.search(r'(\d{2,3})/(\d{2})/(\d{2})\s*-\s*(\d{2,3})/(\d{2})/(\d{2})', txt)
+
+            date_pattern = (
+                r"(\d{2,3})/(\d{2})/(\d{2})"
+                r"\s*-\s*"
+                r"(\d{2,3})/(\d{2})/(\d{2})"
+            )
+
+
+            # ----------------------------------------------------
+            # Search first 15 rows / first 6 columns
+            # ----------------------------------------------------
+
+            for r in range(
+                min(
+                    15,
+                    len(df)
+                )
+            ):
+
+                for c in range(
+                    min(
+                        6,
+                        df.shape[1]
+                    )
+                ):
+
+                    txt = (
+                        str(
+                            df.iat[r, c]
+                        ).strip()
+                        if pd.notna(
+                            df.iat[r, c]
+                        )
+                        else ""
+                    )
+
+
+                    m = re.search(
+                        date_pattern,
+                        txt
+                    )
+
+
                     if m:
-                        y2, mm2, dd2 = m.group(4), m.group(5), m.group(6)
+
+                        y2 = m.group(4)
+                        mm2 = m.group(5)
+                        dd2 = m.group(6)
+
                         yy = int(y2)
+
+
+                        # ROC year
                         if len(y2) == 3:
-                            year = yy + 1911
+
+                            year = (
+                                yy + 1911
+                            )
+
+                        # 2-digit Gregorian year
                         else:
-                            year = 2000 + yy
-                        return f"{year:04d}{int(mm2):02d}{int(dd2):02d}"
-                t0 = str(df.iat[r, 0]).strip() if pd.notna(df.iat[r, 0]) else ""
-                t1 = str(df.iat[r, 1]).strip() if pd.notna(df.iat[r, 1]) else ""
-                joined = f"{t0} {t1}".strip()
-                m = re.search(r'(\d{2,3})/(\d{2})/(\d{2})\s*-\s*(\d{2,3})/(\d{2})/(\d{2})', joined)
+
+                            year = (
+                                2000 + yy
+                            )
+
+
+                        return (
+                            f"{year:04d}"
+                            f"{int(mm2):02d}"
+                            f"{int(dd2):02d}"
+                        )
+
+
+                # ------------------------------------------------
+                # Some reports split the date across col A / B
+                # ------------------------------------------------
+
+                t0 = (
+                    str(
+                        df.iat[r, 0]
+                    ).strip()
+                    if (
+                        df.shape[1] > 0
+                        and pd.notna(
+                            df.iat[r, 0]
+                        )
+                    )
+                    else ""
+                )
+
+
+                t1 = (
+                    str(
+                        df.iat[r, 1]
+                    ).strip()
+                    if (
+                        df.shape[1] > 1
+                        and pd.notna(
+                            df.iat[r, 1]
+                        )
+                    )
+                    else ""
+                )
+
+
+                joined = (
+                    f"{t0} {t1}"
+                    .strip()
+                )
+
+
+                m = re.search(
+                    date_pattern,
+                    joined
+                )
+
+
                 if m:
-                    y2, mm2, dd2 = m.group(4), m.group(5), m.group(6)
+
+                    y2 = m.group(4)
+                    mm2 = m.group(5)
+                    dd2 = m.group(6)
+
                     yy = int(y2)
+
+
                     if len(y2) == 3:
-                        year = yy + 1911
+
+                        year = (
+                            yy + 1911
+                        )
+
                     else:
-                        year = 2000 + yy
-                    return f"{year:04d}{int(mm2):02d}{int(dd2):02d}"
+
+                        year = (
+                            2000 + yy
+                        )
+
+
+                    return (
+                        f"{year:04d}"
+                        f"{int(mm2):02d}"
+                        f"{int(dd2):02d}"
+                    )
+
+
             return ""
 
-        date_end = parse_end_date_from_banner(df0)
 
-       def parse_pair_to_bottles(s):
-            s = str(s).strip()
-        
-            m = re.match(
-                r"(\d+)\s*/\s*(\d+)",
+        date_end = (
+            parse_end_date_from_banner(
+                df0
+            )
+        )
+
+
+        if not date_end:
+
+            st.warning(
+                "⚠️ Could not detect report end date."
+            )
+
+
+        # ========================================================
+        # 4) Quantity Parser
+        #
+        # Example:
+        #
+        # 0/ 6  -> 6 bottles
+        # 1/12  -> 12 bottles
+        # ========================================================
+
+        def parse_pair_to_bottles(value):
+
+            if pd.isna(value):
+                return 0
+
+
+            s = (
+                str(value)
+                .strip()
+                .replace("\u3000", " ")
+                .replace("\xa0", " ")
+            )
+
+
+            m = re.search(
+                r"(-?\d+)\s*/\s*(-?\d+)",
                 s
             )
-        
+
+
             if not m:
                 return 0
-        
-            return int(
-                m.group(2)
-            )
-        
-        
+
+
+            try:
+
+                return int(
+                    m.group(2)
+                )
+
+            except Exception:
+
+                return 0
+
+
+        # ========================================================
+        # 5) Parse Transactions
+        # ========================================================
+
         records = []
-        
+
         current_prod_code = ""
         current_prod_name = ""
 
 
-        # ============================================================
-        # Parse transaction rows
-        # ============================================================
+        for r in range(
+            len(df0)
+        ):
 
-        for r in range(len(df0)):
+            # ----------------------------------------------------
+            # Read first 11 columns safely
+            # ----------------------------------------------------
 
-            c0 = (
-                str(df0.iat[r, 0]).strip()
-                if df0.shape[1] > 0
-                and pd.notna(df0.iat[r, 0])
-                else ""
-            )
-
-            c1 = (
-                str(df0.iat[r, 1]).strip()
-                if df0.shape[1] > 1
-                and pd.notna(df0.iat[r, 1])
-                else ""
-            )
-
-            c2 = (
-                str(df0.iat[r, 2]).strip()
-                if df0.shape[1] > 2
-                and pd.notna(df0.iat[r, 2])
-                else ""
-            )
-
-            c3 = (
-                str(df0.iat[r, 3]).strip()
-                if df0.shape[1] > 3
-                and pd.notna(df0.iat[r, 3])
-                else ""
-            )
-
-            c4 = (
-                str(df0.iat[r, 4]).strip()
-                if df0.shape[1] > 4
-                and pd.notna(df0.iat[r, 4])
-                else ""
-            )
-
-            c5 = (
-                str(df0.iat[r, 5]).strip()
-                if df0.shape[1] > 5
-                and pd.notna(df0.iat[r, 5])
-                else ""
-            )
-
-            c6 = (
-                str(df0.iat[r, 6]).strip()
-                if df0.shape[1] > 6
-                and pd.notna(df0.iat[r, 6])
-                else ""
-            )
-
-            c7 = (
-                str(df0.iat[r, 7]).strip()
-                if df0.shape[1] > 7
-                and pd.notna(df0.iat[r, 7])
-                else ""
-            )
-
-            c8 = (
-                str(df0.iat[r, 8]).strip()
-                if df0.shape[1] > 8
-                and pd.notna(df0.iat[r, 8])
-                else ""
-            )
-
-            c9 = (
-                str(df0.iat[r, 9]).strip()
-                if df0.shape[1] > 9
-                and pd.notna(df0.iat[r, 9])
-                else ""
-            )
-
-            c10 = (
-                str(df0.iat[r, 10]).strip()
-                if df0.shape[1] > 10
-                and pd.notna(df0.iat[r, 10])
-                else ""
-            )
+            cells = []
 
 
-            # ========================================================
-            # Skip subtotal / total rows
-            #
-            # Handles rows such as:
-            # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
-            # ========================================================
+            for c in range(11):
 
-            row_text = "".join([
+                if (
+                    c < df0.shape[1]
+                    and pd.notna(
+                        df0.iat[r, c]
+                    )
+                ):
+
+                    value = (
+                        str(
+                            df0.iat[r, c]
+                        )
+                        .strip()
+                    )
+
+                else:
+
+                    value = ""
+
+
+                cells.append(
+                    value
+                )
+
+
+            (
                 c0,
                 c1,
                 c2,
@@ -9295,7 +9551,29 @@ elif transformation_choice == "30010225 連大立":
                 c8,
                 c9,
                 c10
-            ])
+            ) = cells
+
+
+            # ====================================================
+            # Skip Subtotal / Total Rows
+            #
+            # Important:
+            #
+            # Raw file may look like:
+            #
+            # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
+            #
+            # so "小" and "計" may be in separate columns.
+            #
+            # Join entire row first:
+            #
+            # 商品小計客戶數:30/8
+            # ====================================================
+
+            row_text = "".join(
+                cells
+            )
+
 
             row_text = (
                 row_text
@@ -9311,17 +9589,23 @@ elif transformation_choice == "30010225 連大立":
                 or "合計" in row_text
                 or "總計" in row_text
                 or "SUBTOTAL" in row_text
+                or "GRANDTOTAL" in row_text
                 or "TOTAL" in row_text
             ):
+
                 continue
 
 
-            # ========================================================
-            # Product header row
+            # ====================================================
+            # Product Header
             #
             # Example:
+            #
             # 1120042 | 12Y CHIVAS REGAL | 保-0.7L | ...
-            # ========================================================
+            #
+            # c0 = Product Code
+            # c1 = Product Name
+            # ====================================================
 
             if (
                 re.fullmatch(
@@ -9331,21 +9615,31 @@ elif transformation_choice == "30010225 連大立":
                 and c1
             ):
 
-                current_prod_code = c0
+                current_prod_code = (
+                    c0.strip()
+                )
 
-                current_prod_name = c1
+                current_prod_name = (
+                    c1.strip()
+                )
 
-                continue
+                # Product row may ALSO contain customer transaction
+                # so DO NOT continue here.
 
-
-            # ========================================================
-            # Customer transaction row
+            # ====================================================
+            # Customer Transaction
+            #
+            # According to current layout:
             #
             # c7  = Customer Code
             # c8  = Customer Name
-            # c9  = Sales quantity e.g. "0/ 6"
-            # c10 = Return quantity
-            # ========================================================
+            # c9  = Sales Quantity
+            # c10 = Return Quantity
+            #
+            # Example:
+            #
+            # 2G005-03 | 點水樓 | 0/ 6
+            # ====================================================
 
             if (
                 c7
@@ -9356,6 +9650,18 @@ elif transformation_choice == "30010225 連大立":
                 )
             ):
 
+                # -----------------------------------------------
+                # Need current product context
+                # -----------------------------------------------
+
+                if not current_prod_code:
+                    continue
+
+
+                # -----------------------------------------------
+                # Sales
+                # -----------------------------------------------
+
                 sales_bottles = (
                     parse_pair_to_bottles(
                         c9
@@ -9363,6 +9669,11 @@ elif transformation_choice == "30010225 連大立":
                     if "/" in c9
                     else 0
                 )
+
+
+                # -----------------------------------------------
+                # Returns
+                # -----------------------------------------------
 
                 returns_bottles = (
                     parse_pair_to_bottles(
@@ -9373,29 +9684,27 @@ elif transformation_choice == "30010225 連大立":
                 )
 
 
+                # -----------------------------------------------
+                # Net Quantity
+                # -----------------------------------------------
+
                 net = (
                     sales_bottles
                     - returns_bottles
                 )
 
 
-                # Skip zero quantity
                 if net == 0:
-                    continue
-
-
-                # Must already have product context
-                if not current_prod_code:
                     continue
 
 
                 records.append({
 
                     "CustomerCode_ext":
-                        c7,
+                        c7.strip(),
 
                     "CustomerName":
-                        c8,
+                        c8.strip(),
 
                     "Date":
                         date_end,
@@ -9411,9 +9720,9 @@ elif transformation_choice == "30010225 連大立":
                 })
 
 
-        # ============================================================
-        # Build raw transaction dataframe
-        # ============================================================
+        # ========================================================
+        # 6) Raw Parsed Data
+        # ========================================================
 
         raw_df = pd.DataFrame(
             records
@@ -9429,9 +9738,27 @@ elif transformation_choice == "30010225 連大立":
             st.stop()
 
 
-        # ============================================================
-        # Load Mapping
-        # ============================================================
+        # ========================================================
+        # Optional Parsed Preview
+        # ========================================================
+
+        with st.expander(
+            "🔎 Raw Parsed Data"
+        ):
+
+            st.write(
+                f"Parsed rows: {len(raw_df):,}"
+            )
+
+            st.dataframe(
+                raw_df,
+                use_container_width=True
+            )
+
+
+        # ========================================================
+        # 7) Load Mapping
+        # ========================================================
 
         cust_map = read_excel_safe(
             map_bytes,
@@ -9453,35 +9780,46 @@ elif transformation_choice == "30010225 連大立":
 
         cust_map.columns = (
             cust_map.columns
-            .map(str)
+            .map(
+                lambda x:
+                str(x).strip()
+            )
         )
+
 
         sku_map.columns = (
             sku_map.columns
-            .map(str)
+            .map(
+                lambda x:
+                str(x).strip()
+            )
         )
 
 
-        # ============================================================
+        # ========================================================
         # Group
-        # ============================================================
+        # ========================================================
 
         group_code = "30010225"
         group_name = "連大立"
 
 
-        # ============================================================
-        # Normalize Mapping Group Codes
-        # ============================================================
+        # ========================================================
+        # 8) Normalize Mapping Group Codes
+        # ========================================================
 
         cust_map[
             "ASI_CRM_Mapping_Cust_No__c"
         ] = (
+
             cust_map[
                 "ASI_CRM_Mapping_Cust_No__c"
             ]
+
             .astype(str)
+
             .str.strip()
+
             .str.replace(
                 r"\.0$",
                 "",
@@ -9493,11 +9831,15 @@ elif transformation_choice == "30010225 連大立":
         sku_map[
             "ASI_CRM_Mapping_Cust_Code__c"
         ] = (
+
             sku_map[
                 "ASI_CRM_Mapping_Cust_Code__c"
             ]
+
             .astype(str)
+
             .str.strip()
+
             .str.replace(
                 r"\.0$",
                 "",
@@ -9506,87 +9848,523 @@ elif transformation_choice == "30010225 連大立":
         )
 
 
-        # ============================================================
-        # Filter mapping to 連大立
-        # ============================================================
+        # ========================================================
+        # 9) Filter Mapping to 連大立
+        # ========================================================
 
         cust_f = cust_map[
+
             cust_map[
                 "ASI_CRM_Mapping_Cust_No__c"
             ]
             == group_code
+
         ].copy()
 
 
         sku_f = sku_map[
+
             sku_map[
                 "ASI_CRM_Mapping_Cust_Code__c"
             ]
             == group_code
+
         ].copy()
-        def unique_only_map(dfm, key_col, val_col, normalize=lambda s: s):
-            tmp = dfm[[key_col, val_col]].dropna().copy()
-            tmp["key"] = tmp[key_col].astype(str).map(normalize)
-            tmp["val"] = tmp[val_col].astype(str).str.strip()
-            counts = tmp.groupby("key")["val"].nunique().reset_index(name="n")
-            uniq = set(counts[counts["n"] == 1]["key"])
-            tmp = tmp[tmp["key"].isin(uniq)].drop_duplicates(subset="key", keep="first")
-            return dict(zip(tmp["key"], tmp["val"]))
 
-        def norm_code(s): return str(s).strip().upper().replace(" ", "").replace(".0","")
-        def norm_sku(s):  return str(s).strip().upper()
 
-        m_cust_f = unique_only_map(cust_f,  "ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code)
-        m_cust_g = unique_only_map(cust_map,"ASI_CRM_Offtake_Customer_No__c", "ASI_CRM_JDE_Cust_No_Formula__c", norm_code)
-        m_sku_f  = unique_only_map(sku_f,   "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku)
-        m_sku_g  = unique_only_map(sku_map, "ASI_CRM_Offtake_Product__c",     "ASI_CRM_SKU_Code__c",            norm_sku)
+        # ========================================================
+        # 10) Unique Mapping Helper
+        #
+        # Only use mapping keys that point to one unique value.
+        # ========================================================
+
+        def unique_only_map(
+            dfm,
+            key_col,
+            val_col,
+            normalize=lambda s: s
+        ):
+
+            tmp = (
+                dfm[
+                    [
+                        key_col,
+                        val_col
+                    ]
+                ]
+                .dropna()
+                .copy()
+            )
+
+
+            tmp["key"] = (
+                tmp[key_col]
+                .astype(str)
+                .map(
+                    normalize
+                )
+            )
+
+
+            tmp["val"] = (
+                tmp[val_col]
+                .astype(str)
+                .str.strip()
+            )
+
+
+            counts = (
+                tmp
+                .groupby(
+                    "key"
+                )["val"]
+                .nunique()
+                .reset_index(
+                    name="n"
+                )
+            )
+
+
+            unique_keys = set(
+
+                counts[
+                    counts["n"] == 1
+                ]["key"]
+
+            )
+
+
+            tmp = (
+                tmp[
+                    tmp["key"]
+                    .isin(
+                        unique_keys
+                    )
+                ]
+
+                .drop_duplicates(
+                    subset="key",
+                    keep="first"
+                )
+            )
+
+
+            return dict(
+                zip(
+                    tmp["key"],
+                    tmp["val"]
+                )
+            )
+
+
+        # ========================================================
+        # 11) Normalize Raw Codes
+        # ========================================================
+
+        def norm_code(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+                .replace(" ", "")
+                .replace(".0", "")
+            )
+
+
+        def norm_sku(value):
+
+            return (
+                str(value)
+                .strip()
+                .upper()
+            )
+
+
+        # ========================================================
+        # 12) Build Mapping Dictionaries
+        #
+        # Prefer 連大立-specific mapping.
+        # Fall back to globally unique mapping.
+        # ========================================================
+
+        m_cust_f = unique_only_map(
+            cust_f,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code
+        )
+
+
+        m_cust_g = unique_only_map(
+            cust_map,
+            "ASI_CRM_Offtake_Customer_No__c",
+            "ASI_CRM_JDE_Cust_No_Formula__c",
+            norm_code
+        )
+
+
+        m_sku_f = unique_only_map(
+            sku_f,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku
+        )
+
+
+        m_sku_g = unique_only_map(
+            sku_map,
+            "ASI_CRM_Offtake_Product__c",
+            "ASI_CRM_SKU_Code__c",
+            norm_sku
+        )
+
+
+        # ========================================================
+        # 13) Customer Mapping
+        # ========================================================
 
         df1 = raw_df.copy()
-        df1["CustomerCode_norm"] = df1["CustomerCode_ext"].map(norm_code)
-        df1["Customer Code"] = df1["CustomerCode_norm"].map(m_cust_f).fillna(
-                                  df1["CustomerCode_norm"].map(m_cust_g)
-                               ).fillna("")
 
-        df1["ProductCode_norm"] = df1["ProductCode"].map(norm_sku)
-        df1["PRT Product Code"] = df1["ProductCode_norm"].map(m_sku_f).fillna(
-                                     df1["ProductCode_norm"].map(m_sku_g)
-                                  ).fillna("")
+
+        df1[
+            "CustomerCode_norm"
+        ] = (
+
+            df1[
+                "CustomerCode_ext"
+            ]
+
+            .map(
+                norm_code
+            )
+        )
+
+
+        df1[
+            "Customer Code"
+        ] = (
+
+            df1[
+                "CustomerCode_norm"
+            ]
+
+            .map(
+                m_cust_f
+            )
+
+            .fillna(
+
+                df1[
+                    "CustomerCode_norm"
+                ]
+
+                .map(
+                    m_cust_g
+                )
+            )
+
+            .fillna("")
+        )
+
+
+        # ========================================================
+        # 14) SKU Mapping
+        # ========================================================
+
+        df1[
+            "ProductCode_norm"
+        ] = (
+
+            df1[
+                "ProductCode"
+            ]
+
+            .map(
+                norm_sku
+            )
+        )
+
+
+        df1[
+            "PRT Product Code"
+        ] = (
+
+            df1[
+                "ProductCode_norm"
+            ]
+
+            .map(
+                m_sku_f
+            )
+
+            .fillna(
+
+                df1[
+                    "ProductCode_norm"
+                ]
+
+                .map(
+                    m_sku_g
+                )
+            )
+
+            .fillna("")
+        )
+
+
+        # ========================================================
+        # 15) Build Final Output
+        # ========================================================
 
         final = pd.DataFrame({
-            "Type": "INV",
-            "Action": "U",
-            "GroupCode": group_code,
-            "GroupName": group_name,
-            "Customer Code": df1["Customer Code"],
-            "Customer Name": df1["CustomerName"],
-            "Date": df1["Date"],
-            "PRT Product Code": df1["PRT Product Code"],
-            "Product Code": df1["ProductCode_norm"],
-            "Product Name": df1["ProductName"],
-            "Number of Bottles": df1["Quantity"].astype(int)
+
+            "Type":
+                "INV",
+
+            "Action":
+                "U",
+
+            "GroupCode":
+                group_code,
+
+            "GroupName":
+                group_name,
+
+            "Customer Code":
+                df1[
+                    "Customer Code"
+                ],
+
+            "Customer Name":
+                df1[
+                    "CustomerName"
+                ],
+
+            "Date":
+                df1[
+                    "Date"
+                ],
+
+            "PRT Product Code":
+                df1[
+                    "PRT Product Code"
+                ],
+
+            "Product Code":
+                df1[
+                    "ProductCode_norm"
+                ],
+
+            "Product Name":
+                df1[
+                    "ProductName"
+                ],
+
+            "Number of Bottles":
+                df1[
+                    "Quantity"
+                ].astype(int)
         })
 
-        final = protect_unmapped_values(final)
-        final = final.groupby(
-            ["Type","Action","GroupCode","GroupName",
-             "Customer Code","Customer Name","Date",
-             "PRT Product Code","Product Code","Product Name"],
-            as_index=False,
-            dropna=False
-        )["Number of Bottles"].sum().sort_values(
-            ["Date","Product Code","Customer Name"]
-        ).reset_index(drop=True)
 
-        st.write("✅ Processed Data Preview (first 20 rows):")
-        show_mapping_preview(final, max_rows=20)
+        # ========================================================
+        # 16) Preserve Unmapped Records
+        # ========================================================
 
-        export_cols = ["Type","Action","GroupCode","GroupName",
-                       "Customer Code","Customer Name","Date",
-                       "PRT Product Code","Product Code","Product Name","Number of Bottles"]
-        out_name = "30010225_連大立_transformation.xlsx"
-        final[export_cols].to_excel(out_name, index=False, header=False)
-        with open(out_name, "rb") as f:
-            st.download_button("📥 Download Processed File", f, file_name=out_name)
+        final = protect_unmapped_values(
+            final
+        )
+
+
+        # ========================================================
+        # 17) Aggregate
+        #
+        # Same:
+        # Customer
+        # Product
+        # Date
+        #
+        # -> sum bottles
+        # ========================================================
+
+        final = (
+
+            final
+
+            .groupby(
+
+                [
+                    "Type",
+                    "Action",
+                    "GroupCode",
+                    "GroupName",
+                    "Customer Code",
+                    "Customer Name",
+                    "Date",
+                    "PRT Product Code",
+                    "Product Code",
+                    "Product Name"
+                ],
+
+                as_index=False,
+
+                dropna=False
+
+            )[
+                "Number of Bottles"
+            ]
+
+            .sum()
+
+            .sort_values(
+                [
+                    "Date",
+                    "Product Code",
+                    "Customer Name"
+                ]
+            )
+
+            .reset_index(
+                drop=True
+            )
+        )
+
+
+        # ========================================================
+        # 18) Preview
+        # ========================================================
+
+        st.write(
+            "✅ Processed Data Preview (first 20 rows):"
+        )
+
+
+        show_mapping_preview(
+            final,
+            max_rows=20
+        )
+
+
+        # ========================================================
+        # Summary
+        # ========================================================
+
+        with st.expander(
+            "🔎 Transformation Summary"
+        ):
+
+            st.write(
+                f"Raw parsed rows: "
+                f"{len(raw_df):,}"
+            )
+
+            st.write(
+                f"Final rows: "
+                f"{len(final):,}"
+            )
+
+
+            unmapped_customer = (
+
+                final[
+                    "Customer Code"
+                ]
+
+                .fillna("")
+
+                .astype(str)
+
+                .str.strip()
+
+                .eq("")
+
+                .sum()
+            )
+
+
+            unmapped_sku = (
+
+                final[
+                    "PRT Product Code"
+                ]
+
+                .fillna("")
+
+                .astype(str)
+
+                .str.strip()
+
+                .eq("")
+
+                .sum()
+            )
+
+
+            st.write(
+                f"Unmapped Customers: "
+                f"{int(unmapped_customer):,}"
+            )
+
+            st.write(
+                f"Unmapped SKUs: "
+                f"{int(unmapped_sku):,}"
+            )
+
+
+        # ========================================================
+        # 19) Export
+        # ========================================================
+
+        export_cols = [
+
+            "Type",
+            "Action",
+            "GroupCode",
+            "GroupName",
+            "Customer Code",
+            "Customer Name",
+            "Date",
+            "PRT Product Code",
+            "Product Code",
+            "Product Name",
+            "Number of Bottles"
+
+        ]
+
+
+        out_name = (
+            "30010225_連大立_transformation.xlsx"
+        )
+
+
+        final[
+            export_cols
+        ].to_excel(
+
+            out_name,
+
+            index=False,
+
+            header=False
+
+        )
+
+
+        with open(
+            out_name,
+            "rb"
+        ) as f:
+
+            st.download_button(
+
+                "📥 Download Processed File",
+
+                f,
+
+                file_name=out_name
+
+            )
 
 elif transformation_choice == "30020023 松勇ON":
 
