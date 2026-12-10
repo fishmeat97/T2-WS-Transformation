@@ -9170,132 +9170,360 @@ elif transformation_choice == "30010225 連大立":
 
         date_end = parse_end_date_from_banner(df0)
 
-        def parse_pair_to_bottles(s):
+               def parse_pair_to_bottles(s):
             s = str(s).strip()
-            m = re.match(r'(\d+)\s*/\s*(\d+)', s)
+
+            m = re.match(
+                r"(\d+)\s*/\s*(\d+)",
+                s
+            )
+
             if not m:
                 return 0
-            return int(m.group(2))
+
+            return int(
+                m.group(2)
+            )
+
 
         records = []
+
         current_prod_code = ""
         current_prod_name = ""
-    
-       for r in range(len(df0)):
-    
-            c0  = str(df0.iat[r, 0]).strip()  if df0.shape[1] > 0  and pd.notna(df0.iat[r, 0])  else ""
-            c1  = str(df0.iat[r, 1]).strip()  if df0.shape[1] > 1  and pd.notna(df0.iat[r, 1])  else ""
-            c2  = str(df0.iat[r, 2]).strip()  if df0.shape[1] > 2  and pd.notna(df0.iat[r, 2])  else ""
-            c3  = str(df0.iat[r, 3]).strip()  if df0.shape[1] > 3  and pd.notna(df0.iat[r, 3])  else ""
-            c4  = str(df0.iat[r, 4]).strip()  if df0.shape[1] > 4  and pd.notna(df0.iat[r, 4])  else ""
-            c5  = str(df0.iat[r, 5]).strip()  if df0.shape[1] > 5  and pd.notna(df0.iat[r, 5])  else ""
-            c6  = str(df0.iat[r, 6]).strip()  if df0.shape[1] > 6  and pd.notna(df0.iat[r, 6])  else ""
-            c7  = str(df0.iat[r, 7]).strip()  if df0.shape[1] > 7  and pd.notna(df0.iat[r, 7])  else ""
-            c8  = str(df0.iat[r, 8]).strip()  if df0.shape[1] > 8  and pd.notna(df0.iat[r, 8])  else ""
-            c9  = str(df0.iat[r, 9]).strip()  if df0.shape[1] > 9  and pd.notna(df0.iat[r, 9])  else ""
-            c10 = str(df0.iat[r,10]).strip() if df0.shape[1] > 10 and pd.notna(df0.iat[r,10]) else ""
-        
-        
-            # --------------------------------------------------------
+
+
+        # ============================================================
+        # Parse transaction rows
+        # ============================================================
+
+        for r in range(len(df0)):
+
+            c0 = (
+                str(df0.iat[r, 0]).strip()
+                if df0.shape[1] > 0
+                and pd.notna(df0.iat[r, 0])
+                else ""
+            )
+
+            c1 = (
+                str(df0.iat[r, 1]).strip()
+                if df0.shape[1] > 1
+                and pd.notna(df0.iat[r, 1])
+                else ""
+            )
+
+            c2 = (
+                str(df0.iat[r, 2]).strip()
+                if df0.shape[1] > 2
+                and pd.notna(df0.iat[r, 2])
+                else ""
+            )
+
+            c3 = (
+                str(df0.iat[r, 3]).strip()
+                if df0.shape[1] > 3
+                and pd.notna(df0.iat[r, 3])
+                else ""
+            )
+
+            c4 = (
+                str(df0.iat[r, 4]).strip()
+                if df0.shape[1] > 4
+                and pd.notna(df0.iat[r, 4])
+                else ""
+            )
+
+            c5 = (
+                str(df0.iat[r, 5]).strip()
+                if df0.shape[1] > 5
+                and pd.notna(df0.iat[r, 5])
+                else ""
+            )
+
+            c6 = (
+                str(df0.iat[r, 6]).strip()
+                if df0.shape[1] > 6
+                and pd.notna(df0.iat[r, 6])
+                else ""
+            )
+
+            c7 = (
+                str(df0.iat[r, 7]).strip()
+                if df0.shape[1] > 7
+                and pd.notna(df0.iat[r, 7])
+                else ""
+            )
+
+            c8 = (
+                str(df0.iat[r, 8]).strip()
+                if df0.shape[1] > 8
+                and pd.notna(df0.iat[r, 8])
+                else ""
+            )
+
+            c9 = (
+                str(df0.iat[r, 9]).strip()
+                if df0.shape[1] > 9
+                and pd.notna(df0.iat[r, 9])
+                else ""
+            )
+
+            c10 = (
+                str(df0.iat[r, 10]).strip()
+                if df0.shape[1] > 10
+                and pd.notna(df0.iat[r, 10])
+                else ""
+            )
+
+
+            # ========================================================
             # Skip subtotal / total rows
-            # --------------------------------------------------------
-        
+            #
+            # Handles rows such as:
+            # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
+            # ========================================================
+
             row_text = "".join([
-                c0, c1, c2, c3, c4,
-                c5, c6, c7, c8, c9, c10
+                c0,
+                c1,
+                c2,
+                c3,
+                c4,
+                c5,
+                c6,
+                c7,
+                c8,
+                c9,
+                c10
             ])
-        
+
             row_text = (
                 row_text
                 .replace(" ", "")
                 .replace("\u3000", "")
                 .replace("\xa0", "")
+                .upper()
             )
-        
+
+
             if (
                 "小計" in row_text
                 or "合計" in row_text
                 or "總計" in row_text
+                or "SUBTOTAL" in row_text
+                or "TOTAL" in row_text
             ):
                 continue
-        
-        
-            # --------------------------------------------------------
-            # Product header
-            # --------------------------------------------------------
-        
-            if re.match(r'^\d{6,}$', c0) and c1 and c2:
-        
+
+
+            # ========================================================
+            # Product header row
+            #
+            # Example:
+            # 1120042 | 12Y CHIVAS REGAL | 保-0.7L | ...
+            # ========================================================
+
+            if (
+                re.fullmatch(
+                    r"\d{6,}",
+                    c0
+                )
+                and c1
+            ):
+
                 current_prod_code = c0
+
                 current_prod_name = c1
-        
+
                 continue
-        
-        
-            # --------------------------------------------------------
+
+
+            # ========================================================
             # Customer transaction row
-            # --------------------------------------------------------
-        
-            if c7 and c8 and ("/" in c9 or "/" in c10):
-        
+            #
+            # c7  = Customer Code
+            # c8  = Customer Name
+            # c9  = Sales quantity e.g. "0/ 6"
+            # c10 = Return quantity
+            # ========================================================
+
+            if (
+                c7
+                and c8
+                and (
+                    "/" in c9
+                    or "/" in c10
+                )
+            ):
+
                 sales_bottles = (
-                    parse_pair_to_bottles(c9)
+                    parse_pair_to_bottles(
+                        c9
+                    )
                     if "/" in c9
                     else 0
                 )
-        
+
                 returns_bottles = (
-                    parse_pair_to_bottles(c10)
+                    parse_pair_to_bottles(
+                        c10
+                    )
                     if "/" in c10
                     else 0
                 )
-        
+
+
                 net = (
                     sales_bottles
                     - returns_bottles
                 )
-        
-        
+
+
+                # Skip zero quantity
                 if net == 0:
                     continue
-        
-        
+
+
+                # Must already have product context
+                if not current_prod_code:
+                    continue
+
+
                 records.append({
-        
+
                     "CustomerCode_ext":
                         c7,
-        
+
                     "CustomerName":
                         c8,
-        
+
                     "Date":
                         date_end,
-        
+
                     "ProductCode":
                         current_prod_code,
-        
+
                     "ProductName":
                         current_prod_name,
-        
+
                     "Quantity":
                         int(net)
                 })
 
-        cust_map = read_excel_safe(map_bytes, sheet_name="Customer Mapping", dtype=str, header=0, engine=map_eng)
-        sku_map  = read_excel_safe(map_bytes, sheet_name="SKU Mapping",    dtype=str, header=0, engine=map_eng)
 
-        cust_map.columns = cust_map.columns.map(str)
-        sku_map.columns  = sku_map.columns.map(str)
+        # ============================================================
+        # Build raw transaction dataframe
+        # ============================================================
+
+        raw_df = pd.DataFrame(
+            records
+        )
+
+
+        if raw_df.empty:
+
+            st.error(
+                "No transactional rows parsed from the raw file."
+            )
+
+            st.stop()
+
+
+        # ============================================================
+        # Load Mapping
+        # ============================================================
+
+        cust_map = read_excel_safe(
+            map_bytes,
+            sheet_name="Customer Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
+
+
+        sku_map = read_excel_safe(
+            map_bytes,
+            sheet_name="SKU Mapping",
+            dtype=str,
+            header=0,
+            engine=map_eng
+        )
+
+
+        cust_map.columns = (
+            cust_map.columns
+            .map(str)
+        )
+
+        sku_map.columns = (
+            sku_map.columns
+            .map(str)
+        )
+
+
+        # ============================================================
+        # Group
+        # ============================================================
 
         group_code = "30010225"
         group_name = "連大立"
 
-        cust_map["ASI_CRM_Mapping_Cust_No__c"]   = cust_map["ASI_CRM_Mapping_Cust_No__c"].astype(str).str.replace(r"\.0$","", regex=True)
-        sku_map["ASI_CRM_Mapping_Cust_Code__c"] = sku_map["ASI_CRM_Mapping_Cust_Code__c"].astype(str).str.replace(r"\.0$","", regex=True)
 
-        cust_f = cust_map[cust_map["ASI_CRM_Mapping_Cust_No__c"] == group_code].copy()
-        sku_f  = sku_map[ sku_map["ASI_CRM_Mapping_Cust_Code__c"] == group_code].copy()
+        # ============================================================
+        # Normalize Mapping Group Codes
+        # ============================================================
 
+        cust_map[
+            "ASI_CRM_Mapping_Cust_No__c"
+        ] = (
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+            .astype(str)
+            .str.strip()
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+        )
+
+
+        sku_map[
+            "ASI_CRM_Mapping_Cust_Code__c"
+        ] = (
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+            .astype(str)
+            .str.strip()
+            .str.replace(
+                r"\.0$",
+                "",
+                regex=True
+            )
+        )
+
+
+        # ============================================================
+        # Filter mapping to 連大立
+        # ============================================================
+
+        cust_f = cust_map[
+            cust_map[
+                "ASI_CRM_Mapping_Cust_No__c"
+            ]
+            == group_code
+        ].copy()
+
+
+        sku_f = sku_map[
+            sku_map[
+                "ASI_CRM_Mapping_Cust_Code__c"
+            ]
+            == group_code
+        ].copy()
         def unique_only_map(dfm, key_col, val_col, normalize=lambda s: s):
             tmp = dfm[[key_col, val_col]].dropna().copy()
             tmp["key"] = tmp[key_col].astype(str).map(normalize)
