@@ -9283,7 +9283,7 @@ elif transformation_choice == "30010225 連大立":
         # 20261031
         # ========================================================
 
-               def parse_end_date_from_banner(df):
+       def parse_end_date_from_banner(df):
 
             date_pattern = (
                 r"(\d{2,3})/(\d{2})/(\d{2})"
@@ -9292,19 +9292,19 @@ elif transformation_choice == "30010225 連大立":
             )
 
             def convert_roc_year(year_text):
-
+        
                 yy = int(year_text)
-
+        
                 # 3 digits:
                 # 115 -> 2026
                 if len(year_text) == 3:
                     return yy + 1911
-
+        
                 # 2 digits:
                 # 15 -> 115 -> 2026
                 if len(year_text) == 2:
                     return yy + 100 + 1911
-
+        
                 return None
 
 
