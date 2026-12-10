@@ -9170,24 +9170,24 @@ elif transformation_choice == "30010225 連大立":
 
         date_end = parse_end_date_from_banner(df0)
 
-               def parse_pair_to_bottles(s):
+       def parse_pair_to_bottles(s):
             s = str(s).strip()
-
+        
             m = re.match(
                 r"(\d+)\s*/\s*(\d+)",
                 s
             )
-
+        
             if not m:
                 return 0
-
+        
             return int(
                 m.group(2)
             )
-
-
+        
+        
         records = []
-
+        
         current_prod_code = ""
         current_prod_name = ""
 
