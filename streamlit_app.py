@@ -10552,56 +10552,29 @@ elif transformation_choice == "30010225 連大立":
         # 17) Final Output
         # ========================================================
 
+               # ========================================================
+        # Final Report
+        # Keep original output structure
+        # ========================================================
+
         final = pd.DataFrame({
-
-            "Type":
-                "INV",
-
-            "Action":
-                "U",
-
-            "GroupCode":
-                group_code,
-
-            "GroupName":
-                group_name,
-
-            "Customer Code":
-                df1[
-                    "Customer Code"
-                ],
-
-            "Customer Name":
-                df1[
-                    "CustomerName"
-                ],
-
-            "Date":
-                df1[
-                    "Date"
-                ],
-
-            "PRT Product Code":
-                df1[
-                    "PRT Product Code"
-                ],
-
-            "Product Code":
-                df1[
-                    "ProductCode_norm"
-                ],
-
-            "Product Name":
-                df1[
-                    "ProductName"
-                ],
-
-            "Number of Bottles":
-                df1[
-                    "Quantity"
-                ].astype(int)
+            "Type": "INV",
+            "Action": "U",
+            "GroupCode": group_code,
+            "GroupName": group_name,
+            "Customer Code": df1["Customer Code"],
+            "Customer Name": df1["CustomerName"],
+            "Date": df1["Date"],
+            "PRT Product Code": df1["PRT Product Code"],
+            "Product Code": df1["ProductCode_norm"],
+            "Product Name": df1["ProductName"],
+            "Number of Bottles": df1["Quantity"].astype(int)
         })
 
+
+        # ========================================================
+        # Protect unmapped rows
+        # ========================================================
 
         final = protect_unmapped_values(
             final
@@ -10609,15 +10582,12 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 18) Aggregate
+        # Aggregate duplicate rows
         # ========================================================
 
         final = (
-
             final
-
             .groupby(
-
                 [
                     "Type",
                     "Action",
@@ -10630,16 +10600,10 @@ elif transformation_choice == "30010225 連大立":
                     "Product Code",
                     "Product Name"
                 ],
-
                 as_index=False,
-
                 dropna=False
-            )[
-                "Number of Bottles"
-            ]
-
+            )["Number of Bottles"]
             .sum()
-
             .sort_values(
                 [
                     "Date",
@@ -10647,21 +10611,17 @@ elif transformation_choice == "30010225 連大立":
                     "Customer Name"
                 ]
             )
-
-            .reset_index(
-                drop=True
-            )
+            .reset_index(drop=True)
         )
 
 
         # ========================================================
-        # 19) Mapping Preview
+        # Preview
         # ========================================================
 
         st.write(
             "✅ Processed Data Preview (first 20 rows):"
         )
-
 
         show_mapping_preview(
             final,
@@ -10670,59 +10630,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 20) Overall Control Check
-        # ========================================================
-
-        calculated_total = int(
-            raw_df[
-                "Quantity"
-            ].sum()
-        )
-
-
-        st.subheader(
-            "🛡️ Control Check"
-        )
-
-
-        col1, col2, col3 = st.columns(
-            3
-        )
-
-
-        col1.metric(
-            "Parsed Transaction Rows",
-            f"{len(raw_df):,}"
-        )
-
-
-        col2.metric(
-            "Calculated Bottles",
-            f"{calculated_total:,}"
-        )
-
-
-        issue_count = (
-            0
-            if reconciliation_df.empty
-            else int(
-                reconciliation_df[
-                    "Status"
-                ]
-                .ne("OK")
-                .sum()
-            )
-        )
-
-
-        col3.metric(
-            "Reconciliation Issues",
-            f"{issue_count:,}"
-        )
-
-
-        # ========================================================
-        # 21) Export
+        # Export
         # ========================================================
 
         export_cols = [
