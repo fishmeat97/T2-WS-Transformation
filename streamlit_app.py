@@ -9217,29 +9217,15 @@ elif transformation_choice == "30010225 連大立":
         # 1) Load Files
         # ========================================================
 
-        raw_eng = pick_engine(
-            raw_data_file
-        )
+        raw_eng = pick_engine(raw_data_file)
+        map_eng = pick_engine(mapping_file)
 
-        map_eng = pick_engine(
-            mapping_file
-        )
-
-
-        raw_bytes, _ = to_buffer(
-            raw_data_file
-        )
-
-        map_bytes, _ = to_buffer(
-            mapping_file
-        )
+        raw_bytes, _ = to_buffer(raw_data_file)
+        map_bytes, _ = to_buffer(mapping_file)
 
 
         # ========================================================
-        # 2) Find Raw Sheet
-        #
-        # Prefer sheet "4"
-        # If no "4", use first sheet
+        # 2) Select Sheet
         # ========================================================
 
         xls = excel_file_safe(
@@ -9247,9 +9233,7 @@ elif transformation_choice == "30010225 連大立":
             engine=raw_eng
         )
 
-
         sheet_name = None
-
 
         for sn in xls.sheet_names:
 
@@ -9261,9 +9245,7 @@ elif transformation_choice == "30010225 連大立":
 
         if sheet_name is None:
 
-            sheet_name = (
-                xls.sheet_names[0]
-            )
+            sheet_name = xls.sheet_names[0]
 
 
         df0 = read_excel_safe(
@@ -9275,16 +9257,12 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 3) Parse Report End Date
-        #
-        # Examples:
+        # 3) Date
         #
         # 15/11/01 - 15/11/30
-        # -> 民國 115/11/30
-        # -> 20261130
         #
-        # 115/11/01 - 115/11/30
-        # -> 20261130
+        # = 民國115年
+        # = 20261130
         # ========================================================
 
         def parse_end_date_from_banner(df):
@@ -9296,116 +9274,66 @@ elif transformation_choice == "30010225 連大立":
             )
 
 
-            def convert_roc_year(
-                year_text
-            ):
+            def convert_roc_year(year_text):
 
-                year_text = (
-                    str(year_text)
-                    .strip()
-                )
-
+                year_text = str(
+                    year_text
+                ).strip()
 
                 if not year_text.isdigit():
                     return None
-
 
                 yy = int(
                     year_text
                 )
 
-
-                # -----------------------------------------------
-                # 115 -> ROC 115 -> 2026
-                # -----------------------------------------------
-
+                # 115 -> 2026
                 if len(year_text) == 3:
 
-                    return (
-                        yy + 1911
-                    )
+                    return yy + 1911
 
-
-                # -----------------------------------------------
-                # 15 -> ROC 115 -> 2026
-                #
-                # 14 -> ROC 114 -> 2025
-                # 13 -> ROC 113 -> 2024
-                # -----------------------------------------------
-
+                # 15 -> 115 -> 2026
                 if len(year_text) == 2:
 
-                    roc_year = (
-                        yy + 100
-                    )
-
-                    return (
-                        roc_year + 1911
-                    )
-
+                    return yy + 100 + 1911
 
                 return None
 
 
-            # ====================================================
-            # Search first 15 rows / first 6 columns
-            # ====================================================
-
             for r in range(
-                min(
-                    15,
-                    len(df)
-                )
+                min(20, len(df))
             ):
 
-                # ------------------------------------------------
+                # -----------------------------------------------
                 # Search individual cells
-                # ------------------------------------------------
+                # -----------------------------------------------
 
                 for c in range(
-                    min(
-                        6,
-                        df.shape[1]
-                    )
+                    min(8, df.shape[1])
                 ):
 
                     txt = (
-                        str(
-                            df.iat[r, c]
-                        ).strip()
-                        if pd.notna(
-                            df.iat[r, c]
-                        )
+                        str(df.iat[r, c]).strip()
+                        if pd.notna(df.iat[r, c])
                         else ""
                     )
-
 
                     m = re.search(
                         date_pattern,
                         txt
                     )
 
-
                     if m:
 
-                        # Use END date
                         y2 = m.group(4)
                         mm2 = m.group(5)
                         dd2 = m.group(6)
 
-
-                        year = (
-                            convert_roc_year(
-                                y2
-                            )
+                        year = convert_roc_year(
+                            y2
                         )
 
-
-                        if year is None:
-                            continue
-
-
-                        try:
+                        if year:
 
                             return (
                                 f"{year:04d}"
@@ -9413,50 +9341,25 @@ elif transformation_choice == "30010225 連大立":
                                 f"{int(dd2):02d}"
                             )
 
-                        except Exception:
 
-                            continue
+                # -----------------------------------------------
+                # Search entire row
+                # -----------------------------------------------
 
+                joined = " ".join(
 
-                # ------------------------------------------------
-                # Some files split date between col A / B
-                #
-                # Example:
-                # A = 日期 :
-                # B = 15/11/01 - 15/11/30
-                # ------------------------------------------------
+                    str(df.iat[r, c]).strip()
 
-                t0 = (
-                    str(
-                        df.iat[r, 0]
-                    ).strip()
-                    if (
-                        df.shape[1] > 0
-                        and pd.notna(
-                            df.iat[r, 0]
+                    for c in range(
+                        min(
+                            df.shape[1],
+                            8
                         )
                     )
-                    else ""
-                )
 
-
-                t1 = (
-                    str(
-                        df.iat[r, 1]
-                    ).strip()
-                    if (
-                        df.shape[1] > 1
-                        and pd.notna(
-                            df.iat[r, 1]
-                        )
+                    if pd.notna(
+                        df.iat[r, c]
                     )
-                    else ""
-                )
-
-
-                joined = (
-                    f"{t0} {t1}"
-                    .strip()
                 )
 
 
@@ -9472,19 +9375,11 @@ elif transformation_choice == "30010225 連大立":
                     mm2 = m.group(5)
                     dd2 = m.group(6)
 
-
-                    year = (
-                        convert_roc_year(
-                            y2
-                        )
+                    year = convert_roc_year(
+                        y2
                     )
 
-
-                    if year is None:
-                        continue
-
-
-                    try:
+                    if year:
 
                         return (
                             f"{year:04d}"
@@ -9492,105 +9387,189 @@ elif transformation_choice == "30010225 連大立":
                             f"{int(dd2):02d}"
                         )
 
-                    except Exception:
-
-                        continue
-
 
             return ""
 
 
-        date_end = (
-            parse_end_date_from_banner(
-                df0
-            )
+        date_end = parse_end_date_from_banner(
+            df0
         )
 
 
-        if not date_end:
-
-            st.warning(
-                "⚠️ Could not detect report date."
-            )
-
-
         # ========================================================
-        # 4) Quantity Parser
-        #
-        # Raw example:
-        #
-        # 0/   6
-        #
-        # -> 6 bottles
-        #
-        # 0/   1
-        #
-        # -> 1 bottle
+        # 4) Text Helper
         # ========================================================
 
-        def parse_pair_to_bottles(
-            value
-        ):
+        def clean_text(value):
 
             if pd.isna(value):
-                return 0
+                return ""
 
-
-            s = (
+            return (
                 str(value)
+                .replace("\u3000", " ")
+                .replace("\xa0", " ")
                 .strip()
-                .replace(
-                    "\u3000",
-                    " "
-                )
-                .replace(
-                    "\xa0",
-                    " "
-                )
             )
+
+
+        # ========================================================
+        # 5) Pack Size
+        #
+        # 700ML*12 -> 12
+        # 700ML*6  -> 6
+        # 750ML*12 -> 12
+        #
+        # Supports "*" and "＊" and "x"
+        # ========================================================
+
+        def parse_pack_size(spec):
+
+            spec = clean_text(
+                spec
+            ).upper()
+
+            if not spec:
+                return None
 
 
             m = re.search(
-                r"(-?\d+)\s*/\s*(-?\d+)",
-                s
+                r"(?:\*|＊|X|×)\s*(\d+)",
+                spec
             )
 
 
             if not m:
-                return 0
+                return None
 
 
             try:
 
-                return int(
+                pack_size = int(
+                    m.group(1)
+                )
+
+                if pack_size <= 0:
+                    return None
+
+                return pack_size
+
+            except Exception:
+
+                return None
+
+
+        # ========================================================
+        # 6) Quantity Parser
+        #
+        # Quantity format:
+        #
+        # Cases / Loose Bottles
+        #
+        # Example:
+        #
+        # Spec = 700ML*12
+        #
+        # 0/6 -> 6 bottles
+        # 1/0 -> 12 bottles
+        # 1/3 -> 15 bottles
+        #
+        # ========================================================
+
+        def parse_case_bottle_qty(
+            value,
+            pack_size
+        ):
+
+            value = clean_text(
+                value
+            )
+
+
+            if not value:
+                return None
+
+
+            m = re.search(
+                r"(-?\d+)\s*/\s*(-?\d+)",
+                value
+            )
+
+
+            if not m:
+                return None
+
+
+            try:
+
+                cases = int(
+                    m.group(1)
+                )
+
+                loose = int(
                     m.group(2)
                 )
 
             except Exception:
 
-                return 0
+                return None
+
+
+            if pack_size is None:
+
+                return {
+                    "cases": cases,
+                    "loose": loose,
+                    "pack_size": None,
+                    "bottles": None
+                }
+
+
+            bottles = (
+                cases * pack_size
+                + loose
+            )
+
+
+            return {
+                "cases": cases,
+                "loose": loose,
+                "pack_size": pack_size,
+                "bottles": bottles
+            }
 
 
         # ========================================================
-        # 5) Parse Transactions
+        # 7) Parsing
         # ========================================================
 
         records = []
 
+        reconciliation = []
+
         current_prod_code = ""
         current_prod_name = ""
+
+        current_pack_size = None
+        current_spec = ""
+
+        # Current 商品小計 block
+        block_calculated_bottles = 0
+        block_customer_count = 0
+
+        # Current Product total
+        product_calculated_bottles = 0
 
 
         for r in range(
             len(df0)
         ):
 
-            # ====================================================
-            # Read first 11 columns safely
-            # ====================================================
+            # ----------------------------------------------------
+            # Read first 11 columns
+            # ----------------------------------------------------
 
             cells = []
-
 
             for c in range(11):
 
@@ -9601,21 +9580,15 @@ elif transformation_choice == "30010225 連大立":
                     )
                 ):
 
-                    value = (
-                        str(
+                    cells.append(
+                        clean_text(
                             df0.iat[r, c]
                         )
-                        .strip()
                     )
 
                 else:
 
-                    value = ""
-
-
-                cells.append(
-                    value
-                )
+                    cells.append("")
 
 
             c0 = cells[0]
@@ -9631,78 +9604,48 @@ elif transformation_choice == "30010225 連大立":
             c10 = cells[10]
 
 
-            # ====================================================
-            # 5A) Skip Subtotal / Total
-            #
-            # Example:
-            #
-            # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
-            #
-            # 小 and 計 may be in separate columns.
-            #
-            # Join everything:
-            #
-            # 商品小計客戶數:30/8
-            # ====================================================
+            # ----------------------------------------------------
+            # Entire row text
+            # ----------------------------------------------------
 
             row_text = "".join(
                 cells
             )
 
-
-            row_text = (
+            row_text_clean = (
                 row_text
-                .replace(
-                    " ",
-                    ""
-                )
-                .replace(
-                    "\u3000",
-                    ""
-                )
-                .replace(
-                    "\xa0",
-                    ""
-                )
+                .replace(" ", "")
+                .replace("\u3000", "")
+                .replace("\xa0", "")
                 .upper()
             )
 
 
-            if (
-                "小計" in row_text
-                or "合計" in row_text
-                or "總計" in row_text
-                or "SUBTOTAL" in row_text
-                or "GRANDTOTAL" in row_text
-                or "TOTAL" in row_text
-            ):
-
-                continue
-
-
             # ====================================================
-            # 5B) Product Header
+            # A) Product Header
             #
             # Example:
             #
-            # 1120042
-            # 12Y CHIVAS REGAL
-            # 保-0.7L
+            # 1120042 | 12Y CHIVAS REGAL | 保-0.7L | 700ML*12 ...
             #
-            # IMPORTANT:
-            #
-            # Product row may ALSO contain the first customer.
-            #
-            # Therefore DO NOT "continue" here.
             # ====================================================
 
-            if (
-                re.fullmatch(
-                    r"\d{6,}",
-                    c0
+            is_product_header = (
+                bool(
+                    re.fullmatch(
+                        r"\d{6,}",
+                        c0
+                    )
                 )
-                and c1
-            ):
+                and bool(c1)
+            )
+
+
+            if is_product_header:
+
+                # -----------------------------------------------
+                # Reset product context
+                # -----------------------------------------------
 
                 current_prod_code = (
                     c0.strip()
@@ -9712,92 +9655,424 @@ elif transformation_choice == "30010225 連大立":
                     c1.strip()
                 )
 
+                product_calculated_bottles = 0
+
+                block_calculated_bottles = 0
+                block_customer_count = 0
+
 
             # ====================================================
-            # 5C) Customer Transaction
+            # B) Detect Specification / Pack Size
             #
-            # Current structure:
+            # Usually c3:
             #
-            # c7  -> Customer Code
-            # c8  -> Customer Name
-            # c9  -> Sales Quantity
-            # c10 -> Return Quantity
+            # 700ML*12
+            # 700ML*6
+            #
+            # But scan first few columns for safety.
+            # ====================================================
+
+            detected_spec = ""
+
+            detected_pack_size = None
+
+
+            for spec_candidate in [
+                c2,
+                c3,
+                c4
+            ]:
+
+                candidate_pack = (
+                    parse_pack_size(
+                        spec_candidate
+                    )
+                )
+
+                if candidate_pack:
+
+                    detected_spec = (
+                        spec_candidate
+                    )
+
+                    detected_pack_size = (
+                        candidate_pack
+                    )
+
+                    break
+
+
+            if detected_pack_size:
+
+                # -----------------------------------------------
+                # New specification block
+                # -----------------------------------------------
+
+                if (
+                    current_spec
+                    and detected_spec != current_spec
+                ):
+
+                    block_calculated_bottles = 0
+                    block_customer_count = 0
+
+
+                current_spec = (
+                    detected_spec
+                )
+
+                current_pack_size = (
+                    detected_pack_size
+                )
+
+
+            # ====================================================
+            # C) 商品小計
             #
             # Example:
             #
-            # 2G005-03 | 點水樓 | 0/ 6
+            # 商品 | 小 | 計 | 客戶數: | 3 | 0/8
+            #
+            # Do NOT output.
+            #
+            # Use it for reconciliation.
+            # ====================================================
+
+            if (
+                "商品小計" in row_text_clean
+                or "小計" in row_text_clean
+            ):
+
+                subtotal_qty_text = ""
+
+
+                # -----------------------------------------------
+                # Find quantity pair in the row
+                # -----------------------------------------------
+
+                for value in reversed(
+                    cells
+                ):
+
+                    if re.search(
+                        r"-?\d+\s*/\s*-?\d+",
+                        value
+                    ):
+
+                        subtotal_qty_text = value
+                        break
+
+
+                subtotal_parsed = (
+                    parse_case_bottle_qty(
+                        subtotal_qty_text,
+                        current_pack_size
+                    )
+                )
+
+
+                if (
+                    subtotal_parsed
+                    and subtotal_parsed[
+                        "bottles"
+                    ] is not None
+                ):
+
+                    reported_subtotal = (
+                        subtotal_parsed[
+                            "bottles"
+                        ]
+                    )
+
+
+                    difference = (
+                        block_calculated_bottles
+                        - reported_subtotal
+                    )
+
+
+                    reconciliation.append({
+
+                        "Level":
+                            "BLOCK",
+
+                        "ProductCode":
+                            current_prod_code,
+
+                        "ProductName":
+                            current_prod_name,
+
+                        "Spec":
+                            current_spec,
+
+                        "PackSize":
+                            current_pack_size,
+
+                        "CalculatedBottles":
+                            block_calculated_bottles,
+
+                        "ReportedBottles":
+                            reported_subtotal,
+
+                        "Difference":
+                            difference,
+
+                        "CustomerRows":
+                            block_customer_count,
+
+                        "Status":
+                            (
+                                "OK"
+                                if difference == 0
+                                else "CHECK"
+                            )
+                    })
+
+
+                # -----------------------------------------------
+                # Reset block
+                # -----------------------------------------------
+
+                block_calculated_bottles = 0
+                block_customer_count = 0
+
+                continue
+
+
+            # ====================================================
+            # D) Grand / Product Total
+            #
+            # Supports:
+            #
+            # 合計 | 21
+            #
+            # OR a row where everything is blank except:
+            #
+            # 21
+            #
+            # ====================================================
+
+            pure_total_value = None
+
+
+            # -----------------------------------------------
+            # Explicit 合計 row
+            # -----------------------------------------------
+
+            if (
+                "合計" in row_text_clean
+                or "總計" in row_text_clean
+            ):
+
+                for value in reversed(
+                    cells
+                ):
+
+                    if re.fullmatch(
+                        r"-?\d+(?:\.0+)?",
+                        value
+                    ):
+
+                        pure_total_value = int(
+                            float(value)
+                        )
+
+                        break
+
+
+            # -----------------------------------------------
+            # Bare total row:
+            #
+            # all descriptive columns blank
+            # final qty = 21
+            # -----------------------------------------------
+
+            descriptive_text = "".join(
+                cells[:9]
+            ).strip()
+
+
+            if (
+                pure_total_value is None
+                and not descriptive_text
+            ):
+
+                for value in reversed(
+                    cells[9:]
+                ):
+
+                    if re.fullmatch(
+                        r"-?\d+(?:\.0+)?",
+                        value
+                    ):
+
+                        pure_total_value = int(
+                            float(value)
+                        )
+
+                        break
+
+
+            if (
+                pure_total_value is not None
+                and current_prod_code
+            ):
+
+                difference = (
+                    product_calculated_bottles
+                    - pure_total_value
+                )
+
+
+                reconciliation.append({
+
+                    "Level":
+                        "PRODUCT",
+
+                    "ProductCode":
+                        current_prod_code,
+
+                    "ProductName":
+                        current_prod_name,
+
+                    "Spec":
+                        "ALL",
+
+                    "PackSize":
+                        "",
+
+                    "CalculatedBottles":
+                        product_calculated_bottles,
+
+                    "ReportedBottles":
+                        pure_total_value,
+
+                    "Difference":
+                        difference,
+
+                    "CustomerRows":
+                        "",
+
+                    "Status":
+                        (
+                            "OK"
+                            if difference == 0
+                            else "CHECK"
+                        )
+                })
+
+
+                continue
+
+
+            # ====================================================
+            # E) Skip other total / footer rows
+            # ====================================================
+
+            if (
+                "總計" in row_text_clean
+                or "GRANDTOTAL" in row_text_clean
+                or "SUBTOTAL" in row_text_clean
+                or "TOTAL" in row_text_clean
+            ):
+
+                continue
+
+
+            # ====================================================
+            # F) Customer Transaction
+            #
+            # Current structure:
+            #
+            # c7 = Customer Code
+            # c8 = Customer Name
+            # c9 = Quantity
+            #
             # ====================================================
 
             if (
                 c7
                 and c8
-                and (
-                    "/" in c9
-                    or "/" in c10
-                )
+                and "/" in c9
             ):
-
-                # -----------------------------------------------
-                # Must already have a product
-                # -----------------------------------------------
 
                 if not current_prod_code:
                     continue
 
 
-                # -----------------------------------------------
-                # Sales
-                # -----------------------------------------------
-
-                sales_bottles = (
-
-                    parse_pair_to_bottles(
-                        c9
+                qty_info = (
+                    parse_case_bottle_qty(
+                        c9,
+                        current_pack_size
                     )
-
-                    if "/" in c9
-
-                    else 0
                 )
 
 
                 # -----------------------------------------------
-                # Returns
+                # Cannot calculate because spec unavailable
                 # -----------------------------------------------
 
-                returns_bottles = (
+                if (
+                    qty_info is None
+                    or qty_info[
+                        "bottles"
+                    ] is None
+                ):
 
-                    parse_pair_to_bottles(
-                        c10
-                    )
+                    reconciliation.append({
 
-                    if "/" in c10
+                        "Level":
+                            "ROW",
 
-                    else 0
+                        "ProductCode":
+                            current_prod_code,
+
+                        "ProductName":
+                            current_prod_name,
+
+                        "Spec":
+                            current_spec,
+
+                        "PackSize":
+                            current_pack_size,
+
+                        "CalculatedBottles":
+                            "",
+
+                        "ReportedBottles":
+                            c9,
+
+                        "Difference":
+                            "",
+
+                        "CustomerRows":
+                            c7,
+
+                        "Status":
+                            "NO PACK SIZE"
+                    })
+
+                    continue
+
+
+                bottles = int(
+                    qty_info[
+                        "bottles"
+                    ]
                 )
 
 
-                # -----------------------------------------------
-                # Net
-                # -----------------------------------------------
-
-                net = (
-                    sales_bottles
-                    - returns_bottles
-                )
-
-
-                if net == 0:
+                if bottles == 0:
                     continue
 
 
                 records.append({
 
                     "CustomerCode_ext":
-                        c7.strip(),
+                        c7,
 
                     "CustomerName":
-                        c8.strip(),
+                        c8,
 
                     "Date":
                         date_end,
@@ -9808,13 +10083,43 @@ elif transformation_choice == "30010225 連大立":
                     "ProductName":
                         current_prod_name,
 
+                    "Spec":
+                        current_spec,
+
+                    "PackSize":
+                        current_pack_size,
+
+                    "CaseQty":
+                        qty_info[
+                            "cases"
+                        ],
+
+                    "LooseBottleQty":
+                        qty_info[
+                            "loose"
+                        ],
+
+                    "RawQuantity":
+                        c9,
+
                     "Quantity":
-                        int(net)
+                        bottles
                 })
 
 
+                block_calculated_bottles += (
+                    bottles
+                )
+
+                product_calculated_bottles += (
+                    bottles
+                )
+
+                block_customer_count += 1
+
+
         # ========================================================
-        # 6) Parsed Raw Data
+        # 8) Parsed Transactions
         # ========================================================
 
         raw_df = pd.DataFrame(
@@ -9832,7 +10137,16 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # Raw Preview
+        # 9) Reconciliation DataFrame
+        # ========================================================
+
+        reconciliation_df = pd.DataFrame(
+            reconciliation
+        )
+
+
+        # ========================================================
+        # 10) Raw Preview
         # ========================================================
 
         with st.expander(
@@ -9855,7 +10169,62 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 7) Load Mapping
+        # 11) Reconciliation Preview
+        # ========================================================
+
+        st.subheader(
+            "🧮 Quantity Reconciliation"
+        )
+
+
+        if reconciliation_df.empty:
+
+            st.info(
+                "No subtotal / total rows detected."
+            )
+
+        else:
+
+            st.dataframe(
+                reconciliation_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+
+            reconciliation_issues = (
+                reconciliation_df[
+                    reconciliation_df[
+                        "Status"
+                    ].ne("OK")
+                ]
+                .copy()
+            )
+
+
+            if reconciliation_issues.empty:
+
+                st.success(
+                    "✅ All detected subtotals / totals match."
+                )
+
+            else:
+
+                st.warning(
+                    f"⚠️ "
+                    f"{len(reconciliation_issues):,} "
+                    f"reconciliation issue(s) found."
+                )
+
+                st.dataframe(
+                    reconciliation_issues,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+
+        # ========================================================
+        # 12) Mapping
         # ========================================================
 
         cust_map = read_excel_safe(
@@ -9894,17 +10263,9 @@ elif transformation_choice == "30010225 連大立":
         )
 
 
-        # ========================================================
-        # 8) Group Info
-        # ========================================================
-
         group_code = "30010225"
         group_name = "連大立"
 
-
-        # ========================================================
-        # 9) Normalize Mapping Group Codes
-        # ========================================================
 
         cust_map[
             "ASI_CRM_Mapping_Cust_No__c"
@@ -9946,34 +10307,24 @@ elif transformation_choice == "30010225 連大立":
         )
 
 
-        # ========================================================
-        # 10) Filter Mapping to 連大立
-        # ========================================================
-
         cust_f = cust_map[
-
             cust_map[
                 "ASI_CRM_Mapping_Cust_No__c"
             ]
             == group_code
-
         ].copy()
 
 
         sku_f = sku_map[
-
             sku_map[
                 "ASI_CRM_Mapping_Cust_Code__c"
             ]
             == group_code
-
         ].copy()
 
 
         # ========================================================
-        # 11) Mapping Helper
-        #
-        # Only keep mappings where one key maps to one value.
+        # 13) Unique Mapping
         # ========================================================
 
         def unique_only_map(
@@ -10016,15 +10367,11 @@ elif transformation_choice == "30010225 連大立":
 
 
             counts = (
-
                 tmp
-
                 .groupby(
                     "key"
                 )["val"]
-
                 .nunique()
-
                 .reset_index(
                     name="n"
                 )
@@ -10032,23 +10379,19 @@ elif transformation_choice == "30010225 連大立":
 
 
             uniq = set(
-
                 counts[
                     counts["n"] == 1
                 ]["key"]
-
             )
 
 
             tmp = (
-
                 tmp[
                     tmp["key"]
                     .isin(
                         uniq
                     )
                 ]
-
                 .drop_duplicates(
                     subset="key",
                     keep="first"
@@ -10065,31 +10408,21 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 12) Normalization
+        # 14) Normalize
         # ========================================================
 
-        def norm_code(
-            value
-        ):
+        def norm_code(value):
 
             return (
                 str(value)
                 .strip()
                 .upper()
-                .replace(
-                    " ",
-                    ""
-                )
-                .replace(
-                    ".0",
-                    ""
-                )
+                .replace(" ", "")
+                .replace(".0", "")
             )
 
 
-        def norm_sku(
-            value
-        ):
+        def norm_sku(value):
 
             return (
                 str(value)
@@ -10099,10 +10432,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 13) Build Mapping Dictionaries
-        #
-        # Prefer 30010225-specific mapping
-        # then fallback to global unique mapping
+        # 15) Mapping Dictionaries
         # ========================================================
 
         m_cust_f = unique_only_map(
@@ -10138,7 +10468,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 14) Customer Mapping
+        # 16) Apply Mapping
         # ========================================================
 
         df1 = raw_df.copy()
@@ -10147,11 +10477,9 @@ elif transformation_choice == "30010225 連大立":
         df1[
             "CustomerCode_norm"
         ] = (
-
             df1[
                 "CustomerCode_ext"
             ]
-
             .map(
                 norm_code
             )
@@ -10171,11 +10499,9 @@ elif transformation_choice == "30010225 連大立":
             )
 
             .fillna(
-
                 df1[
                     "CustomerCode_norm"
                 ]
-
                 .map(
                     m_cust_g
                 )
@@ -10185,18 +10511,12 @@ elif transformation_choice == "30010225 連大立":
         )
 
 
-        # ========================================================
-        # 15) SKU Mapping
-        # ========================================================
-
         df1[
             "ProductCode_norm"
         ] = (
-
             df1[
                 "ProductCode"
             ]
-
             .map(
                 norm_sku
             )
@@ -10216,11 +10536,9 @@ elif transformation_choice == "30010225 連大立":
             )
 
             .fillna(
-
                 df1[
                     "ProductCode_norm"
                 ]
-
                 .map(
                     m_sku_g
                 )
@@ -10231,7 +10549,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 16) Final Output
+        # 17) Final Output
         # ========================================================
 
         final = pd.DataFrame({
@@ -10285,10 +10603,6 @@ elif transformation_choice == "30010225 連大立":
         })
 
 
-        # ========================================================
-        # 17) Protect Unmapped
-        # ========================================================
-
         final = protect_unmapped_values(
             final
         )
@@ -10320,7 +10634,6 @@ elif transformation_choice == "30010225 連大立":
                 as_index=False,
 
                 dropna=False
-
             )[
                 "Number of Bottles"
             ]
@@ -10342,7 +10655,7 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 19) Preview
+        # 19) Mapping Preview
         # ========================================================
 
         st.write(
@@ -10357,68 +10670,55 @@ elif transformation_choice == "30010225 連大立":
 
 
         # ========================================================
-        # 20) Summary
+        # 20) Overall Control Check
         # ========================================================
 
-        with st.expander(
-            "🔎 Parse & Mapping Summary"
-        ):
+        calculated_total = int(
+            raw_df[
+                "Quantity"
+            ].sum()
+        )
 
-            unmapped_cust = (
 
-                final[
-                    "Customer Code"
+        st.subheader(
+            "🛡️ Control Check"
+        )
+
+
+        col1, col2, col3 = st.columns(
+            3
+        )
+
+
+        col1.metric(
+            "Parsed Transaction Rows",
+            f"{len(raw_df):,}"
+        )
+
+
+        col2.metric(
+            "Calculated Bottles",
+            f"{calculated_total:,}"
+        )
+
+
+        issue_count = (
+            0
+            if reconciliation_df.empty
+            else int(
+                reconciliation_df[
+                    "Status"
                 ]
-
-                .fillna("")
-
-                .astype(str)
-
-                .str.strip()
-
-                .eq("")
-
+                .ne("OK")
                 .sum()
             )
+        )
 
 
-            unmapped_sku = (
-
-                final[
-                    "PRT Product Code"
-                ]
-
-                .fillna("")
-
-                .astype(str)
-
-                .str.strip()
-
-                .eq("")
-
-                .sum()
-            )
-
-
-            st.write(
-                f"Detected Date: {date_end}"
-            )
-
-            st.write(
-                f"Raw Parsed Rows: {len(raw_df):,}"
-            )
-
-            st.write(
-                f"Final Rows: {len(final):,}"
-            )
-
-            st.write(
-                f"Unmapped Customers: {int(unmapped_cust):,}"
-            )
-
-            st.write(
-                f"Unmapped SKUs: {int(unmapped_sku):,}"
-            )
+        col3.metric(
+            "Reconciliation Issues",
+            f"{issue_count:,}"
+        )
 
 
         # ========================================================
@@ -10426,7 +10726,6 @@ elif transformation_choice == "30010225 連大立":
         # ========================================================
 
         export_cols = [
-
             "Type",
             "Action",
             "GroupCode",
@@ -10438,7 +10737,6 @@ elif transformation_choice == "30010225 連大立":
             "Product Code",
             "Product Name",
             "Number of Bottles"
-
         ]
 
 
@@ -10450,11 +10748,8 @@ elif transformation_choice == "30010225 連大立":
         final[
             export_cols
         ].to_excel(
-
             out_name,
-
             index=False,
-
             header=False
         )
 
