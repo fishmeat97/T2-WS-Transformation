@@ -9283,7 +9283,7 @@ elif transformation_choice == "30010225 連大立":
         # 20261031
         # ========================================================
 
-        def parse_end_date_from_banner(df):
+               def parse_end_date_from_banner(df):
 
             date_pattern = (
                 r"(\d{2,3})/(\d{2})/(\d{2})"
@@ -9291,65 +9291,59 @@ elif transformation_choice == "30010225 連大立":
                 r"(\d{2,3})/(\d{2})/(\d{2})"
             )
 
+            def convert_roc_year(year_text):
 
-            # ----------------------------------------------------
+                yy = int(year_text)
+
+                # 3 digits:
+                # 115 -> 2026
+                if len(year_text) == 3:
+                    return yy + 1911
+
+                # 2 digits:
+                # 15 -> 115 -> 2026
+                if len(year_text) == 2:
+                    return yy + 100 + 1911
+
+                return None
+
+
+            # ====================================================
             # Search first 15 rows / first 6 columns
-            # ----------------------------------------------------
+            # ====================================================
 
             for r in range(
-                min(
-                    15,
-                    len(df)
-                )
+                min(15, len(df))
             ):
 
                 for c in range(
-                    min(
-                        6,
-                        df.shape[1]
-                    )
+                    min(6, df.shape[1])
                 ):
 
                     txt = (
-                        str(
-                            df.iat[r, c]
-                        ).strip()
-                        if pd.notna(
-                            df.iat[r, c]
-                        )
+                        str(df.iat[r, c]).strip()
+                        if pd.notna(df.iat[r, c])
                         else ""
                     )
-
 
                     m = re.search(
                         date_pattern,
                         txt
                     )
 
-
                     if m:
 
+                        # Use END date
                         y2 = m.group(4)
                         mm2 = m.group(5)
                         dd2 = m.group(6)
 
-                        yy = int(y2)
+                        year = convert_roc_year(
+                            y2
+                        )
 
-
-                        # ROC year
-                        if len(y2) == 3:
-
-                            year = (
-                                yy + 1911
-                            )
-
-                        # 2-digit Gregorian year
-                        else:
-
-                            year = (
-                                2000 + yy
-                            )
-
+                        if year is None:
+                            continue
 
                         return (
                             f"{year:04d}"
@@ -9357,6 +9351,60 @@ elif transformation_choice == "30010225 連大立":
                             f"{int(dd2):02d}"
                         )
 
+
+                # =================================================
+                # Some reports split date text across column A / B
+                # =================================================
+
+                t0 = (
+                    str(df.iat[r, 0]).strip()
+                    if (
+                        df.shape[1] > 0
+                        and pd.notna(df.iat[r, 0])
+                    )
+                    else ""
+                )
+
+                t1 = (
+                    str(df.iat[r, 1]).strip()
+                    if (
+                        df.shape[1] > 1
+                        and pd.notna(df.iat[r, 1])
+                    )
+                    else ""
+                )
+
+                joined = (
+                    f"{t0} {t1}"
+                    .strip()
+                )
+
+                m = re.search(
+                    date_pattern,
+                    joined
+                )
+
+                if m:
+
+                    y2 = m.group(4)
+                    mm2 = m.group(5)
+                    dd2 = m.group(6)
+
+                    year = convert_roc_year(
+                        y2
+                    )
+
+                    if year is None:
+                        continue
+
+                    return (
+                        f"{year:04d}"
+                        f"{int(mm2):02d}"
+                        f"{int(dd2):02d}"
+                    )
+
+
+            return ""
 
                 # ------------------------------------------------
                 # Some reports split the date across col A / B
