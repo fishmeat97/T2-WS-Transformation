@@ -9283,57 +9283,103 @@ elif transformation_choice == "30010225 連大立":
         # 20261031
         # ========================================================
 
-   def parse_end_date_from_banner(df):
+          def parse_end_date_from_banner(df):
 
-        date_pattern = (
-            r"(\d{2,3})/(\d{2})/(\d{2})"
-            r"\s*-\s*"
-            r"(\d{2,3})/(\d{2})/(\d{2})"
-        )
+            date_pattern = (
+                r"(\d{2,3})/(\d{2})/(\d{2})"
+                r"\s*-\s*"
+                r"(\d{2,3})/(\d{2})/(\d{2})"
+            )
 
-        def convert_roc_year(year_text):
-    
-            yy = int(year_text)
-    
-            # 3 digits:
-            # 115 -> 2026
-            if len(year_text) == 3:
-                return yy + 1911
-    
-            # 2 digits:
-            # 15 -> 115 -> 2026
-            if len(year_text) == 2:
-                return yy + 100 + 1911
-    
-            return None
+            def convert_roc_year(year_text):
+
+                yy = int(year_text)
+
+                # 115 -> 2026
+                if len(year_text) == 3:
+                    return yy + 1911
+
+                # 15 -> 115 -> 2026
+                if len(year_text) == 2:
+                    return yy + 100 + 1911
+
+                return None
 
 
-        # ====================================================
-        # Search first 15 rows / first 6 columns
-        # ====================================================
+            # ====================================================
+            # Search first 15 rows / first 6 columns
+            # ====================================================
 
-        for r in range(
-            min(15, len(df))
-        ):
+            for r in range(min(15, len(df))):
 
-            for c in range(
-                min(6, df.shape[1])
-            ):
+                for c in range(min(6, df.shape[1])):
 
-                txt = (
-                    str(df.iat[r, c]).strip()
-                    if pd.notna(df.iat[r, c])
+                    txt = (
+                        str(df.iat[r, c]).strip()
+                        if pd.notna(df.iat[r, c])
+                        else ""
+                    )
+
+                    m = re.search(
+                        date_pattern,
+                        txt
+                    )
+
+                    if m:
+
+                        # Use END date
+                        y2 = m.group(4)
+                        mm2 = m.group(5)
+                        dd2 = m.group(6)
+
+                        year = convert_roc_year(
+                            y2
+                        )
+
+                        if year is None:
+                            continue
+
+                        return (
+                            f"{year:04d}"
+                            f"{int(mm2):02d}"
+                            f"{int(dd2):02d}"
+                        )
+
+
+                # =================================================
+                # Some reports split date text across column A / B
+                # =================================================
+
+                t0 = (
+                    str(df.iat[r, 0]).strip()
+                    if (
+                        df.shape[1] > 0
+                        and pd.notna(df.iat[r, 0])
+                    )
                     else ""
+                )
+
+                t1 = (
+                    str(df.iat[r, 1]).strip()
+                    if (
+                        df.shape[1] > 1
+                        and pd.notna(df.iat[r, 1])
+                    )
+                    else ""
+                )
+
+                joined = (
+                    f"{t0} {t1}"
+                    .strip()
                 )
 
                 m = re.search(
                     date_pattern,
-                    txt
+                    joined
                 )
 
                 if m:
 
-                    # Use END date
                     y2 = m.group(4)
                     mm2 = m.group(5)
                     dd2 = m.group(6)
@@ -9352,59 +9398,12 @@ elif transformation_choice == "30010225 連大立":
                     )
 
 
-            # =================================================
-            # Some reports split date text across column A / B
-            # =================================================
-
-            t0 = (
-                str(df.iat[r, 0]).strip()
-                if (
-                    df.shape[1] > 0
-                    and pd.notna(df.iat[r, 0])
-                )
-                else ""
-            )
-
-            t1 = (
-                str(df.iat[r, 1]).strip()
-                if (
-                    df.shape[1] > 1
-                    and pd.notna(df.iat[r, 1])
-                )
-                else ""
-            )
-
-            joined = (
-                f"{t0} {t1}"
-                .strip()
-            )
-
-            m = re.search(
-                date_pattern,
-                joined
-            )
-
-            if m:
-
-                y2 = m.group(4)
-                mm2 = m.group(5)
-                dd2 = m.group(6)
-
-                year = convert_roc_year(
-                    y2
-                )
-
-                if year is None:
-                    continue
-
-                return (
-                    f"{year:04d}"
-                    f"{int(mm2):02d}"
-                    f"{int(dd2):02d}"
-                )
+            return ""
 
 
-        return ""
+        date_end = parse_end_date_from_banner(
+            df0
+        )
 
                 # ------------------------------------------------
                 # Some reports split the date across col A / B
